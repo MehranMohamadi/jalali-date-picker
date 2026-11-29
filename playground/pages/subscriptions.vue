@@ -5,6 +5,8 @@ import { toPersianDigits } from '../../src/utils/digits'
 import { subscriptionDaysRemaining, type Subscription } from '../../src/utils/subscriptions'
 
 const { subscriptions, saveSubscription, deleteSubscription, todayKey, toPersianNumber } = useBudgetyar()
+const route = useRoute()
+const router = useRouter()
 const form = reactive({ title: '', endDate: '' })
 const editingId = ref<string | undefined>()
 const isFormOpen = ref(false)
@@ -88,6 +90,15 @@ watch(isFormOpen, async (open, _previous, onCleanup) => {
   titleInput.value?.focus()
 })
 
+onMounted(() => {
+  watch(() => route.query.renew, (id) => {
+    if (typeof id !== 'string') return
+    const item = subscriptions.value.find((entry) => entry.id === id)
+    if (item) edit(item)
+    const { renew: _renew, ...query } = route.query
+    void router.replace({ path: route.path, query })
+  }, { immediate: true })
+})
 onBeforeUnmount(() => formDialog.value?.close())
 </script>
 

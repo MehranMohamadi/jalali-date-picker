@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 
 	"budgetyar-backend/pkg/platform"
@@ -58,6 +59,10 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&input); err != nil || decoder.Decode(&struct{}{}) != io.EOF {
 			platform.WriteError(w, http.StatusBadRequest, "invalid request")
+			return
+		}
+		if strings.HasPrefix(input.Action, "mcp_") && os.Getenv("BUDGETYAR_ENABLE_MCP") != "1" {
+			platform.WriteError(w, http.StatusNotFound, "MCP is unavailable")
 			return
 		}
 		input.Username = platform.NormalizeUsername(input.Username)

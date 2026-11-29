@@ -48,6 +48,9 @@ export async function handleAccountRequest(request: AccountRequest): Promise<Acc
     return json(400, { error: 'درخواست معتبر نیست' })
   }
   if (!['register', 'login', 'logout', 'profile', 'password', 'delete', 'mcp_tokens_list', 'mcp_token_create', 'mcp_token_revoke'].includes(action)) return json(400, { error: 'عملیات نامعتبر است' })
+  if (action.startsWith('mcp_') && process.env.BUDGETYAR_ENABLE_MCP !== '1') {
+    return json(404, { error: '‏اتصال Codex در دسترس نیست' })
+  }
   if (!['register', 'login'].includes(action) && !session) return json(401, { error: 'ابتدا وارد حساب شوید' })
   try {
     const result = await proxyBackend(config, '/api/account', 'POST', request.body, session)

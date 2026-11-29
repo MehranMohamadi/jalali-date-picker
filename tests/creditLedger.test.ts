@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyCreditAdjustments, getCreditMonths } from '../src/utils/creditLedger'
+import { applyCreditAdjustments, getCreditLedger, getCreditMonths } from '../src/utils/creditLedger'
 
 describe('monthly credit ledger', () => {
   it('keeps a previous month open until its linked settlement is recorded', () => {
@@ -37,4 +37,14 @@ describe('monthly credit ledger', () => {
     expect(months[0]?.remaining).toBe(100)
     expect(applyCreditAdjustments([{ ...months[0]!, remaining: 150 }], { '1405/06': 100 })[0]?.remaining).toBe(50)
   })
+})
+
+it('never applies a linked payment to a different bill or a purchase after its payment date', () => {
+  const ledger = getCreditLedger([
+    { type: 'expense', amount: 100, date: '1405/07/03', paymentMethod: 'credit' },
+    { type: 'expense', amount: 50, date: '1405/07/01', sourceType: 'credit-payment', sourceId: '1405/07' },
+    { type: 'expense', amount: 80, date: '1405/07/04', sourceType: 'credit-payment', sourceId: '1405/06' },
+  ])
+  expect(ledger.months[0]).toMatchObject({ purchases: 100, paid: 0, remaining: 100 })
+  expect(ledger.unapplied.map(({ amount }) => amount)).toEqual([50, 80])
 })

@@ -117,3 +117,13 @@ func TestAdvertisedTools(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicHandlerDisabledByDefault(t *testing.T) {
+	t.Setenv("BUDGETYAR_ENABLE_MCP", "")
+	request := httptest.NewRequest(http.MethodPost, "/api/mcp", nil)
+	response := httptest.NewRecorder()
+	Handler(response, request)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("disabled MCP status = %d, want 404", response.Code)
+	}
+}

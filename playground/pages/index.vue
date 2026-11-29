@@ -3,9 +3,9 @@ import { ArrowLeft, CalendarDays, ChevronDown, Wallet, ReceiptText } from 'lucid
 const { privateText } = usePrivacy()
 
 const {
-  widgets, today, dashboardCards, latestExpenses, totalBudget, totalExpense, balanceAfterCreditPayment,
+  widgets, today, dashboardCards, latestExpenses, totalBudget, totalExpense, balanceAfterCreditPayment, cashBeforeCreditPayment, cashExpense, creditExpense, overdueCreditExpense,
   upcomingExpenseItems, cashflowRiskLevel, visibleCategoryTotals,
-  getCategory, formatMoney, formatCompact, toPersianNumber, ignoreCreditMonth, openModal,
+  getCategory, formatMoney, formatCompact, toPersianNumber, openModal,
 } = useBudgetyar()
 
 const dailyWidgets = computed(() => widgets.value.slice(1, 4))
@@ -42,17 +42,26 @@ function categoryShare(spent: number) {
         <details v-if="index === 0 || card.details?.length" class="daily-breakdown">
           <summary>‏جزئیات محاسبه <ChevronDown :size="14" aria-hidden="true" /></summary>
           <div v-if="index === 0" class="daily-deduction">
-            <span>‏مانده بدون کسر اقساط</span>
-            <b>{{ formatMoney(balanceAfterCreditPayment) }}</b>
+            <span>‏کل درآمد ثبت‌شده تا امروز</span>
+            <b>{{ formatMoney(cashBeforeCreditPayment + cashExpense) }}</b>
           </div>
           <div v-for="detail in card.details" :key="detail.label" class="daily-deduction">
             <span>{{ detail.label }}</span>
             <b>− {{ privateText(detail.value) }}</b>
-            <button v-if="detail.actionId" type="button" :aria-label="`‏نادیده گرفتن ${detail.label}`" @click="ignoreCreditMonth(detail.actionId)">‏نادیده بگیر</button>
+          </div>
+          <div v-if="index === 0" class="daily-deduction">
+            <span>‏نقد موجود · مانده پس از اعتبار</span>
+            <b>{{ formatMoney(cashBeforeCreditPayment) }} · {{ formatMoney(balanceAfterCreditPayment) }}</b>
           </div>
         </details>
       </article>
     </section>
+
+    <NuxtLink v-if="creditExpense > 0" to="/debts#credit-settlement" class="daily-action glass-panel">
+      <div class="daily-action-head"><span>‏تسویهٔ اعتبار</span><ArrowLeft :size="16" aria-hidden="true" /></div>
+      <strong>{{ formatMoney(creditExpense) }}</strong>
+      <small v-if="overdueCreditExpense > 0">‏ماندهٔ ماه‌های قبل {{ formatMoney(overdueCreditExpense) }}</small>
+    </NuxtLink>
 
     <section class="daily-actions" aria-label="‏بودجه و پرداخت بعدی">
       <NuxtLink to="/budgets" class="daily-action glass-panel" :class="{ 'daily-warning': totalBudget > 0 && remainingBudget < 0 }">

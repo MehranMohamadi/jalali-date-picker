@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Sparkles } from 'lucide-vue-next'
 
+const proEnabled = useRuntimeConfig().public.releaseFeatures.pro
 const auth = useAuth()
 const { billing, billingBusy, billingError, refreshBilling, testPayment } = useBilling()
 const pro = computed(() => billing.value?.plans.find(plan => plan.id === 'pro'))
@@ -10,14 +11,16 @@ const pending = computed(() => billing.value?.subscription?.status === 'pending'
 const dateText = (value: string | null | undefined) => value ? new Intl.DateTimeFormat('fa-IR', { dateStyle: 'medium' }).format(new Date(value)) : '—'
 
 onMounted(async () => {
+  if (!proEnabled) return
   await auth.initAuth()
   await refreshBilling()
 })
-watch(auth.currentUser, () => { void refreshBilling() })
+watch(auth.currentUser, () => { if (proEnabled) void refreshBilling() })
 </script>
 
 <template>
-  <div class="pro-page">
+  <EmptyState v-if="!proEnabled" title="‏اشتراک Pro در این نسخه در دسترس نیست." />
+  <div v-else class="pro-page">
     <section class="glass-panel pro-hero">
       <span class="pro-icon"><Sparkles :size="22" aria-hidden="true" /></span>
       <div>

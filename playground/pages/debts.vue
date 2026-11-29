@@ -29,7 +29,12 @@ const {
   recordDebtPayment,
   toPersianNumber,
   creditLimit,
+  creditAdjustments,
   creditMonths,
+  outstandingCreditMonths,
+  unappliedCreditPayments,
+  overdueCreditExpense,
+  todayKey,
   creditExpense,
   creditRemaining,
   updateCreditLimit,
@@ -37,6 +42,23 @@ const {
   ignoreCreditMonth,
   restoreIgnoredCredit,
 } = budgetyar
+const settlementDialog = ref<HTMLDialogElement | null>(null)
+const settlementMonth = ref('')
+const settlementAmount = ref('')
+const selectedCreditMonth = computed(() => outstandingCreditMonths.value.find((row) => row.month === settlementMonth.value))
+const displayedCreditMonths = computed(() => [
+  ...outstandingCreditMonths.value,
+  ...creditMonths.value.filter((row) => !row.remaining).reverse(),
+])
+function openSettlement(month: string, amount: number) {
+  if (amountsHidden.value) return
+  settlementMonth.value = month
+  settlementAmount.value = formatMoneyInput(amount)
+  settlementDialog.value?.showModal()
+}
+function saveSettlement() {
+  if (recordCreditPayment(settlementMonth.value, settlementAmount.value)) settlementDialog.value?.close()
+}
 const pageEditor = ref<{ open: () => void } | null>(null)
 function startEditDebt(debt: Parameters<typeof editDebt>[0]) {
   editDebt(debt)
@@ -60,8 +82,7 @@ function startEditDebt(debt: Parameters<typeof editDebt>[0]) {
       <span><small>آزادی تقریبی</small><strong>{{ debtFreedomDate }}</strong></span>
     </div>
 
-    <details class="workspace-disclosure">
-      <summary class="soft-button">‏اعتبار و خریدهای ماهانه</summary>
+    <section id="credit-settlement" class="workspace-disclosure" aria-labelledby="credit-settlement-title">
     <div class="credit-settings-inline">
       <label>سقف اعتبار
         <input :disabled="amountsHidden" :value="amountsHidden ? '••••' : formatMoneyInput(creditLimit)" type="text" inputmode="numeric" @input="updateCreditLimit" />
@@ -73,26 +94,27 @@ function startEditDebt(debt: Parameters<typeof editDebt>[0]) {
     <section class="credit-monthly-section">
       <div class="section-title compact">
         <div>
-          <h3>اعتبار به تفکیک ماه</h3>
-          <p>بدهی هر ماه را تسویه کنید یا ماندهٔ اشتباه را بدون تغییر تراکنش‌ها نادیده بگیرید؛ اصلاح دستی، تراکنش پرداخت نمی‌سازد.</p>
+          <h3 id="credit-settlement-title">‏تسویهٔ اعتبار به تفکیک ماه</h3>
+          <p>‏خرید در ماه خودش می‌ماند. ماندهٔ ماه‌های قبل تا تسویه از پول قابل‌خرج کم می‌شود.</p>
+          <p v-if="overdueCreditExpense > 0">‏پرداخت‌نشده از ماه‌های قبل {{ formatMoney(overdueCreditExpense) }}</p>
         </div>
       </div>
       <div v-if="creditMonths.length" class="table-wrap">
         <table class="credit-monthly-table">
           <thead><tr><th>ماه خرید</th><th>مصرف اعتبار</th><th>تسویه‌شده</th><th>اصلاح دستی</th><th>مانده</th><th>عملیات</th></tr></thead>
           <tbody>
-            <tr v-for="month in creditMonths" :key="month.month">
-              <td data-label="ماه خرید">{{ month.month }}</td>
+            <tr v-for="month in displayedCreditMonths" :key="month.month">
+              <td data-label="ماه خرید"><bdi dir="ltr">{{ month.month }}</bdi><small v-if="month.remaining && month.month < todayKey.slice(0, 7)"> ‏مانده از ماه قبل</small></td>
               <td data-label="مصرف اعتبار">{{ formatMoney(month.purchases) }}</td>
               <td data-label="تسویه‌شده">{{ formatMoney(month.paid) }}</td>
               <td data-label="اصلاح دستی">{{ formatMoney(month.ignored) }}</td>
               <td data-label="مانده">{{ formatMoney(month.remaining) }}</td>
               <td data-label="عملیات">
                 <div class="credit-month-actions">
-                  <button v-if="month.remaining" class="secondary-button" type="button" @click="recordCreditPayment(month.month)">پرداخت</button>
+                  <button v-if="month.remaining" class="secondary-button" type="button" :disabled="amountsHidden" @click="openSettlement(month.month, month.remaining)">‏ثبت تسویه</button>
                   <button v-if="month.remaining" class="soft-button" type="button" @click="ignoreCreditMonth(month.month)">نادیده گرفتن مانده</button>
-                  <button v-if="month.ignored" class="soft-button" type="button" @click="restoreIgnoredCredit(month.month)">بازگردانی اصلاح</button>
-                  <span v-if="!month.remaining && !month.ignored">تسویه‌شده</span>
+                  <button v-if="creditAdjustments[month.month]" class="soft-button" type="button" @click="restoreIgnoredCredit(month.month)">بازگردانی اصلاح</button>
+                  <span v-if="!month.remaining && !creditAdjustments[month.month]">تسویه‌شده</span>
                 </div>
               </td>
             </tr>
@@ -102,7 +124,23 @@ function startEditDebt(debt: Parameters<typeof editDebt>[0]) {
       <p v-else class="empty-inline">هنوز خرید اعتباری ثبت نشده است.</p>
     </section>
 
-    </details>
+    <p v-if="unappliedCreditPayments.length" role="status">
+      ‏بخشی از تسویه‌های ثبت‌شده به خریدهای موجود تا تاریخ پرداخت وصل نیست و همچنان در خروج نقد حساب می‌شود.
+      <NuxtLink to="/transactions">‏بررسی تراکنش‌ها</NuxtLink>
+    </p>
+    <dialog ref="settlementDialog" class="glass-panel credit-settlement-dialog" aria-labelledby="settlement-dialog-title">
+      <form class="planning-form" @submit.prevent="saveSettlement">
+        <h3 id="settlement-dialog-title">‏تسویهٔ اعتبار <bdi dir="ltr">{{ settlementMonth }}</bdi></h3>
+        <p>‏ماندهٔ قابل پرداخت {{ formatMoney(selectedCreditMonth?.remaining ?? 0) }}</p>
+        <p>‏تاریخ ثبت <bdi dir="ltr">{{ todayKey }}</bdi></p>
+        <label>‏مبلغ پرداخت (تومان)
+          <input v-model="settlementAmount" type="text" inputmode="numeric" :disabled="amountsHidden" required />
+        </label>
+        <button class="primary-button" type="submit" :disabled="!selectedCreditMonth || amountsHidden">‏ثبت تسویه</button>
+        <button class="soft-button" type="button" @click="settlementDialog?.close()">‏انصراف</button>
+      </form>
+    </dialog>
+    </section>
 
     <AppPageEditor ref="pageEditor" label="‏افزودن بدهی" :editing="!!editingDebtId" editing-label="‏ویرایش بدهی">
     <form class="installment-form planning-form" @submit.prevent="addDebt">
@@ -191,3 +229,9 @@ function startEditDebt(debt: Parameters<typeof editDebt>[0]) {
     <EmptyState v-else compact title="هنوز بدهی ثبت نشده است." text="برای برنامه پرداخت، اولین بدهی را اضافه کن." />
   </section>
 </template>
+
+<style scoped>
+#credit-settlement { scroll-margin-top: 1rem; }
+.credit-settlement-dialog { width: min(28rem, calc(100% - 2rem)); padding: 1rem; color: var(--text); }
+.credit-settlement-dialog::backdrop { background: #0009; }
+</style>

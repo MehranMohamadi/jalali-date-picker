@@ -2,6 +2,7 @@
 const { amountsHidden, privateText } = usePrivacy()
 import { RefreshCw } from 'lucide-vue-next'
 import { toPersianDigits } from '../../src/utils/digits'
+const { marketRates: marketRatesEnabled } = useRuntimeConfig().public.releaseFeatures
 const budgetyar = useBudgetyar()
 const {
   goalForm,
@@ -102,7 +103,7 @@ function submitGoalTransfer(goal: Parameters<typeof addGoalContribution>[0], typ
 }
 
 onMounted(() => {
-  if (!marketRates.value) refreshMarketRates()
+  if (marketRatesEnabled && !marketRates.value) refreshMarketRates()
 })
 </script>
 
@@ -114,7 +115,7 @@ onMounted(() => {
       <div><small>‏فعال</small><strong>{{ toPersianDigits(activeGoals.length) }}</strong></div>
     </div>
 
-    <section class="glass-panel goals-market-card">
+    <section v-if="marketRatesEnabled" class="glass-panel goals-market-card">
       <div>
         <h2>‏قیمت روز بازار</h2>
         <p>‏برای هدف‌های طلا، نقره و دلار</p>

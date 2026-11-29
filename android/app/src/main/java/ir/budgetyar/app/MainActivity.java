@@ -24,6 +24,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(BudgetyarApiPlugin.class);
         registerPlugin(BudgetyarUpdatesPlugin.class);
         registerPlugin(BudgetyarPrivacyPlugin.class);
+        registerPlugin(BudgetyarInboxPlugin.class);
         super.onCreate(savedInstanceState);
         remoteOrigin = bridge.getConfig().getPluginConfiguration("BudgetyarApi").getString("baseUrl", "");
         remoteBridgeReady = false;
@@ -36,7 +37,7 @@ public class MainActivity extends BridgeActivity {
                 WebViewCompat.addDocumentStartJavaScript(bridge.getWebView(),
                     "if(navigator.serviceWorker?.controller){window.stop();navigator.serviceWorker.getRegistrations().then(rs=>Promise.all(rs.map(r=>r.unregister()))).then(()=>location.reload());}",
                     Collections.singleton("https://localhost"));
-                List<PluginHandle> plugins = Arrays.asList(bridge.getPlugin("BankNotifications"), bridge.getPlugin("BudgetyarApi"), bridge.getPlugin("BudgetyarUpdates"), bridge.getPlugin("BudgetyarPrivacy"));
+                List<PluginHandle> plugins = Arrays.asList(bridge.getPlugin("BankNotifications"), bridge.getPlugin("BudgetyarApi"), bridge.getPlugin("BudgetyarUpdates"), bridge.getPlugin("BudgetyarPrivacy"), bridge.getPlugin("BudgetyarInbox"));
                 String script = JSExport.getGlobalJS(this, false, false) + "\n" +
                     "window.WEBVIEW_SERVER_URL = 'https://localhost';\n" + JSExport.getBridgeJS(this) + "\n" + JSExport.getPluginJS(plugins);
                 WebViewCompat.addDocumentStartJavaScript(bridge.getWebView(), script, Collections.singleton(remoteOrigin));

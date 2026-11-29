@@ -120,6 +120,11 @@ export async function analyzeFinancialAdviceBody(raw: string, apiKey = process.e
 export default async function handler(request: IncomingMessage & { body?: unknown }, response: ServerResponse) {
   response.setHeader('Cache-Control', 'no-store')
   response.setHeader('Content-Type', 'application/json; charset=utf-8')
+  if (process.env.BUDGETYAR_ENABLE_AI_ADVICE !== '1') {
+    response.statusCode = 404
+    response.end(JSON.stringify({ error: '‏تحلیل هوشمند در دسترس نیست' }))
+    return
+  }
   if (request.method !== 'POST') {
     response.statusCode = 405
     response.setHeader('Allow', 'POST')

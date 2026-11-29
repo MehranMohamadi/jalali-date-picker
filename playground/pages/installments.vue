@@ -17,7 +17,7 @@ const {
   addInstallmentPlan,
   editInstallmentPlan,
   cancelInstallmentEdit,
-  payInstallment,
+  requestInstallmentPayment,
   undoInstallmentPayment,
   removeInstallmentPlan,
   getCategory,
@@ -136,8 +136,8 @@ function startEditPlan(item: Parameters<typeof editInstallmentPlan>[0]) {
                 <div class="monthly-installment-items">
                   <span v-for="item in month.items" :key="item.id" :class="{ paid: item.isPaid }">
                     <b>{{ item.title }}</b>
-                    <small>{{ item.dueDate }} · {{ formatMoney(item.amount) }} · {{ item.isPaid ? 'پرداخت‌شده' : 'پرداخت‌نشده' }}</small>
-                    <button v-if="item.isPaid" class="soft-button" type="button" @click="undoInstallmentPayment(item.planId, item.installmentIndex)">
+                    <small>{{ item.dueDate }} · {{ formatMoney(item.amount) }} · {{ item.isPaid ? 'پرداخت‌شده' : item.scheduledPaymentDate ? `ثبت‌شده برای ${item.scheduledPaymentDate}` : 'پرداخت‌نشده' }}</small>
+                    <button v-if="item.isPaid || item.scheduledPaymentDate" class="soft-button" type="button" @click="undoInstallmentPayment(item.planId, item.installmentIndex)">
                       برگرداندن پرداخت
                     </button>
                   </span>
@@ -172,9 +172,9 @@ function startEditPlan(item: Parameters<typeof editInstallmentPlan>[0]) {
         </div>
         <p v-if="item.description">{{ item.description }}</p>
         <div class="installment-actions">
-          <button class="primary-button" type="button" :disabled="item.status === 'completed'" @click="payInstallment(item)">
+          <button class="primary-button" type="button" :disabled="!item.nextDueDate" @click="requestInstallmentPayment(item)">
             <Check :size="16" aria-hidden="true" />
-            <span>پرداخت شد</span>
+            <span>ثبت پرداخت</span>
           </button>
           <button v-if="item.lastPaidIndex >= 0" class="soft-button" type="button" @click="undoInstallmentPayment(item.id, item.lastPaidIndex)">
             <span>برگرداندن پرداخت آخر</span>

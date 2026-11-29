@@ -60,7 +60,9 @@ describe('GapGPT financial advice', () => {
     expect((await analyzeFinancialAdviceBody(JSON.stringify({ ...snapshot, monthlyExpense: -1 }), 'provider-test')).status).toBe(400)
   })
 
-  it('serves a Vercel-style POST without an access header', async () => {
+  it('serves an explicitly enabled Vercel-style POST', async () => {
+    const originalFlag = process.env.BUDGETYAR_ENABLE_AI_ADVICE
+    process.env.BUDGETYAR_ENABLE_AI_ADVICE = '1'
     const originalKey = process.env.GAPGPT_API_KEY
     const originalFetch = globalThis.fetch
     process.env.GAPGPT_API_KEY = 'provider-test'
@@ -80,6 +82,8 @@ describe('GapGPT financial advice', () => {
       expect(requestBody).toContain('remainingGoals')
     } finally {
       globalThis.fetch = originalFetch
+      if (originalFlag === undefined) delete process.env.BUDGETYAR_ENABLE_AI_ADVICE
+      else process.env.BUDGETYAR_ENABLE_AI_ADVICE = originalFlag
       if (originalKey === undefined) delete process.env.GAPGPT_API_KEY
       else process.env.GAPGPT_API_KEY = originalKey
     }

@@ -20,6 +20,7 @@ const {
   dailyExpensePoints,
   cashFlowMode,
   totalExpense,
+  monthlySavings,
   totalBudget,
   commitmentTotal,
   flexibleAfterCommitments,
@@ -42,8 +43,8 @@ const dailyExpenseBars = computed(() => dailyExpensePoints.value.map((point) => 
 const fullDetailsOpen = ref(false)
 const cashFlowBalance = computed(() => cashFlowMode.value === 'afterCommitments'
   ? balanceAfterCommitments.value
-  : cashFlowMode.value === 'afterCredit' ? balanceAfterCreditPayment.value : Math.max(0, balanceAfterCreditPayment.value))
-const cashFlowLabel = computed(() => cashFlowMode.value === 'afterCommitments' ? '‏مانده بعد تعهدات' : cashFlowMode.value === 'afterCredit' ? '‏مانده بعد اعتبار' : '‏پس‌انداز')
+  : cashFlowMode.value === 'afterCredit' ? balanceAfterCreditPayment.value : monthlySavings.value)
+const cashFlowLabel = computed(() => cashFlowMode.value === 'afterCommitments' ? '‏مانده بعد تعهدات' : cashFlowMode.value === 'afterCredit' ? '‏مانده بعد اعتبار' : '‏پس‌انداز این ماه')
 
 function formatAnalyticsMetric(value: number) {
   return formatCompact(value).replace(' میلیون تومان', ' م').replace(' هزار تومان', ' ه').replace(' تومان', '')
@@ -71,7 +72,7 @@ onBeforeUnmount(destroyCharts)
     <div class="analytics-metrics">
       <div><small>‏هزینه ماه</small><strong>{{ formatAnalyticsMetric(totalExpense) }}</strong></div>
       <div><small>‏مانده</small><strong>{{ formatAnalyticsMetric(balanceAfterCommitments) }}</strong></div>
-      <div><small>‏تعهدات</small><strong>{{ formatAnalyticsMetric(commitmentTotal) }}</strong></div>
+      <div><small>‏اعتبار و اقساط باز</small><strong>{{ formatAnalyticsMetric(commitmentTotal) }}</strong></div>
       <div><small>‏پول آزاد</small><strong>{{ formatAnalyticsMetric(flexibleAfterCommitments) }}</strong></div>
     </div>
 
@@ -153,7 +154,7 @@ onBeforeUnmount(destroyCharts)
           <b>{{ formatMoney(balanceAfterCommitments) }}</b>
         </span>
         <span>
-          <small>تعهدات ماه</small>
+          <small>اعتبار و اقساط باز تا پایان ماه</small>
           <b>{{ formatMoney(commitmentTotal) }}</b>
         </span>
         <span>

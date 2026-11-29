@@ -1,10 +1,19 @@
+const releaseFeatures = {
+  aiAdvice: process.env.BUDGETYAR_ENABLE_AI_ADVICE === '1',
+  pro: process.env.BUDGETYAR_ENABLE_PRO === '1',
+  marketRates: process.env.BUDGETYAR_ENABLE_MARKET_RATES === '1',
+  mcp: process.env.BUDGETYAR_ENABLE_MCP === '1',
+}
+
 export default defineNuxtConfig({
   runtimeConfig: {
     public: {
       buildId: process.env.BUDGETYAR_BUILD_ID || 'development',
-      brsApiKey: process.env.NUXT_PUBLIC_BRS_API_KEY || process.env.BRS_API_KEY || '',
+      releaseFeatures,
+      marketRatesKey: releaseFeatures.marketRates ? (process.env.NUXT_PUBLIC_BRS_API_KEY || process.env.BRS_API_KEY || '') : '',
     },
   },
+  nitro: { prerender: { routes: ['/pro'] } },
   compatibilityDate: '2026-06-28',
   experimental: {
     appManifest: false,

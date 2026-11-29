@@ -4,6 +4,7 @@ import { handleBillingRequest } from '../src/server/billingApi'
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals() })
 
 function configure() {
+  vi.stubEnv('BUDGETYAR_ENABLE_PRO', '1')
   vi.stubEnv('BUDGETYAR_BACKEND_URL', 'https://backend.example.test')
   vi.stubEnv('BUDGETYAR_API_TOKEN', 'a'.repeat(32))
 }

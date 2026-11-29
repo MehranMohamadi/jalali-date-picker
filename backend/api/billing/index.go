@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 
 	"budgetyar-backend/pkg/platform"
 )
@@ -17,6 +18,10 @@ type billingRequest struct {
 }
 
 func Handler(w http.ResponseWriter, r *http.Request) {
+	if os.Getenv("BUDGETYAR_ENABLE_PRO") != "1" {
+		platform.WriteError(w, http.StatusNotFound, "billing is unavailable")
+		return
+	}
 	cfg, err := platform.LoadConfig()
 	if err != nil { platform.WriteError(w, 503, "backend is not configured"); return }
 	platform.RequireAuth(cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

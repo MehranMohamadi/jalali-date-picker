@@ -25,10 +25,13 @@ import {
   WalletCards,
 } from 'lucide-vue-next'
 
+const { pro } = useRuntimeConfig().public.releaseFeatures
 const route = useRoute()
 const router = useRouter()
 const budgetyar = useBudgetyar()
 startBudgetyar()
+const paymentReminders = usePaymentReminders()
+paymentReminders.start()
 const appUpdates = useAppUpdates()
 const { amountsHidden, start: startPrivacy } = usePrivacy()
 onMounted(() => { void startPrivacy(); void appUpdates.start() })
@@ -80,7 +83,7 @@ const navItems = [
   { label: '‏هدف‌ها', path: '/goals', group: '‏برنامه‌ریزی', icon: Target },
   { label: '‏تحلیل‌ها', path: '/analytics', group: '‏گزارش و تنظیمات', icon: ChartNoAxesCombined },
   { label: '‏تنظیمات', path: '/settings', group: '‏گزارش و تنظیمات', icon: Settings },
-  { label: '‏اشتراک Pro', path: '/pro', group: '‏حساب', icon: Sparkles },
+  ...(pro ? [{ label: '‏اشتراک Pro', path: '/pro', group: '‏حساب', icon: Sparkles }] : []),
   { label: '‏پرداخت‌های دوره‌ای', path: '/recurring', group: '‏ابزارهای بیشتر', icon: Repeat2, secondary: true },
   { label: '‏بدهی‌ها', path: '/debts', group: '‏ابزارهای بیشتر', icon: Landmark, secondary: true },
   { label: '‏قوانین دسته‌بندی', path: '/rules', group: '‏ابزارهای بیشتر', icon: ListChecks, secondary: true },
@@ -155,6 +158,10 @@ function quickAdd() {
         </div>
         <p v-if="deviceReadBlocked">‏فایل نجات دادهٔ خام را نگه می‌دارد و برای بررسی است؛ فایل پشتیبان معمولی نیست. پاک‌کردن حافظهٔ مرورگر، راه بازیابی نیست.</p>
       </div>
+      <NuxtLink v-if="paymentReminders.due.value.length && route.path === '/'" to="/notifications" class="soft-button">
+        <Bell :size="16" aria-hidden="true" />
+        ‏یادآوری پرداخت‌های سررسیدشده
+      </NuxtLink>
       <NuxtPage v-if="!deviceReadBlocked" />
     </section>
 

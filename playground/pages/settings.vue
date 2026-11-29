@@ -8,9 +8,10 @@ const nativeUpdates = registerPlugin<{ openApkDownload(): Promise<void> }>('Budg
 const budgetyar = useBudgetyar()
 const { amountsHidden, lockEnabled, lockAvailable, nativeSupported, busy: privacyBusy, message: privacyMessage, toggleLock, refreshLock } = usePrivacy()
 onMounted(() => { void refreshLock() })
+const { pro, mcp } = useRuntimeConfig().public.releaseFeatures
 const auth = useAuth()
 const { billing, refreshBilling } = useBilling()
-onMounted(async () => { await auth.initAuth(); await refreshBilling() })
+onMounted(async () => { await auth.initAuth(); if (pro) await refreshBilling() })
 const subscriptionStatusText = computed(() => {
   const labels: Record<string, string> = { pending: '‏در انتظار تأیید', active: '‏فعال', expired: '‏پایان‌یافته', cancelled: '‏لغوشده' }
   return labels[billing.value?.subscription?.status ?? ''] || ''
@@ -88,7 +89,7 @@ async function downloadLatestApk(event: MouseEvent) {
         <p class="settings-hint">‏پنهان‌کردن مبلغ‌ها فقط نمایش را تغییر می‌دهد؛ فایل پشتیبان و خروجی گزارش شامل مبلغ‌های اصلی هستند.</p>
         <p v-if="privacyMessage" class="settings-message" role="status">{{ privacyMessage }}</p>
       </section>
-      <section class="settings-panel glass-panel">
+      <section v-if="pro" class="settings-panel glass-panel">
         <div class="settings-panel-head">
           <span class="settings-panel-icon"><Cloud :size="20" aria-hidden="true" /></span>
           <div><h2>‏حساب و اشتراک</h2><p>‏طرح فعلی: {{ billing ? (billing.plan === 'pro' ? 'Pro' : '‏رایگان') : '‏در حال بررسی' }}</p></div>
@@ -202,7 +203,7 @@ async function downloadLatestApk(event: MouseEvent) {
           <button class="soft-button settings-action" type="button" @click="loadDevelopmentData">‏بارگذاری دادهٔ نمونه</button>
         </details>
       </section>
-      <details class="workspace-disclosure settings-connections">
+      <details v-if="mcp" class="workspace-disclosure settings-connections">
         <summary class="soft-button">‏اتصال به ابزارها و Codex</summary>
         <McpConnections />
       </details>

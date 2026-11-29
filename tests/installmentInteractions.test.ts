@@ -31,7 +31,7 @@ describe('installment payment interactions', () => {
   it.each([
     { startDate: '1400/01/01', paidIndexes: [], expectedDate: '1400/01/15' },
     { startDate: '1500/01/01', paidIndexes: [0], expectedDate: '1500/02/15' },
-  ])('records payment on the installment due date ($expectedDate)', ({ startDate, paidIndexes, expectedDate }) => {
+  ])('records payment today and preserves the installment due date ($expectedDate)', ({ startDate, paidIndexes, expectedDate }) => {
     const plan = { ...makePlan(), startDate, dueDay: 15, paidIndexes, paidCount: paidIndexes.length }
     app.installments.value = [plan]
 
@@ -39,11 +39,13 @@ describe('installment payment interactions', () => {
 
     expect(app.transactions.value).toHaveLength(1)
     expect(app.transactions.value[0]).toMatchObject({
-      date: expectedDate,
+      date: app.todayKey.value,
       sourceDate: expectedDate,
       installmentIndex: paidIndexes.length,
     })
     expect(app.installmentSummaries.value[0]?.paidCount).toBe(paidIndexes.length + 1)
+    app.payInstallment(plan)
+    expect(app.transactions.value).toHaveLength(1)
   })
 
   it('reopens a paid installment when its payment transaction is deleted', () => {

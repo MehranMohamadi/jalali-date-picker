@@ -7,6 +7,7 @@ afterEach(() => {
 })
 
 function configure() {
+  vi.stubEnv('BUDGETYAR_ENABLE_MCP', '1')
   vi.stubEnv('BUDGETYAR_BACKEND_URL', 'https://backend.example.test')
   vi.stubEnv('BUDGETYAR_API_TOKEN', 'a'.repeat(32))
 }

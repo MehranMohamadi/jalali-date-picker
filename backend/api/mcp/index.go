@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -212,6 +213,10 @@ func newMCPHandler(store snapshotStore) http.Handler {
 }
 func boolPtr(value bool) *bool { return &value }
 func Handler(w http.ResponseWriter, r *http.Request) {
+	if os.Getenv("BUDGETYAR_ENABLE_MCP") != "1" {
+		platform.WriteError(w, http.StatusNotFound, "mcp is unavailable")
+		return
+	}
 	cfg, err := platform.LoadConfig()
 	if err != nil {
 		platform.WriteError(w, 503, "backend is not configured")

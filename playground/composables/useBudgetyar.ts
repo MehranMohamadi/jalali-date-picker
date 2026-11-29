@@ -13,8 +13,9 @@ import { requestCloudApi } from './cloudApi'
 import { useConfirm } from './useConfirm'
 import { restoreSubscriptions, type Subscription } from '../../src/utils/subscriptions'
 import { addJalaliDays, getJalaliMonthLength, parseJalaliInput, toGregorian, toJalali } from '../../src/utils/jalali'
+import { draftSharedReceipt } from '../../src/utils/sharedReceipt'
 import { getBankSuggestionAmount } from '../../src/utils/bankNotification'
-import { applyCreditAdjustments, getCreditMonths } from '../../src/utils/creditLedger'
+import { applyCreditAdjustments, getCreditLedger } from '../../src/utils/creditLedger'
 import { localAccountKey, planLocalAccountSwitch } from '../../src/utils/accountLocal'
 import { BackupImportError, MAX_BACKUP_BYTES, backupRecoveryKey, parseBackupFile } from '../../src/utils/backupImport'
 import { DEVICE_JOURNAL_KEY, DEVICE_SCHEMA_KEY, deviceFields, readDeviceRecord, recoverDeviceWrite, writeDeviceBatch } from '../../src/utils/deviceStorage'
@@ -109,6 +110,7 @@ export interface Transaction {
   sourceId?: string
   sourceDate?: string
   installmentIndex?: number
+  bankNotificationId?: string
   autoCategorized?: boolean
   categorizationRuleId?: string
   merchantName?: string
@@ -715,20 +717,24 @@ const currentWeekTransactions = computed(() =>
     return date >= currentWeekStartKey.value && date <= currentWeekEndKey.value
   }),
 )
-const expenseTransactions = computed(() => currentMonthTransactions.value.filter((item) => item.type === 'expense' && item.sourceType !== 'credit-payment'))
-const incomeTransactions = computed(() => currentMonthTransactions.value.filter((item) => item.type === 'income'))
-const weeklyExpenseTransactions = computed(() => currentWeekTransactions.value.filter((item) => item.type === 'expense' && item.sourceType !== 'credit-payment'))
-const weeklyIncomeTransactions = computed(() => currentWeekTransactions.value.filter((item) => item.type === 'income'))
+const expenseTransactions = computed(() => currentMonthTransactions.value.filter((item) => normalizeJalaliDate(item.date) <= todayKey.value && item.type === 'expense' && item.sourceType !== 'credit-payment'))
+const incomeTransactions = computed(() => currentMonthTransactions.value.filter((item) => normalizeJalaliDate(item.date) <= todayKey.value && item.type === 'income'))
+const weeklyExpenseTransactions = computed(() => currentWeekTransactions.value.filter((item) => normalizeJalaliDate(item.date) <= todayKey.value && item.type === 'expense' && item.sourceType !== 'credit-payment'))
+const weeklyIncomeTransactions = computed(() => currentWeekTransactions.value.filter((item) => normalizeJalaliDate(item.date) <= todayKey.value && item.type === 'income'))
 const previousExpense = computed(() => previousMonthTransactions.value.filter((item) => item.type === 'expense' && item.sourceType !== 'credit-payment').reduce((sum, item) => sum + item.amount, 0))
 const previousIncome = computed(() => previousMonthTransactions.value.filter((item) => item.type === 'income').reduce((sum, item) => sum + item.amount, 0))
 const totalIncome = computed(() => incomeTransactions.value.reduce((sum, item) => sum + item.amount, 0))
 const totalExpense = computed(() => expenseTransactions.value.reduce((sum, item) => sum + item.amount, 0))
 const postedTransactions = computed(() => transactions.value.filter((item) => normalizeJalaliDate(item.date) <= todayKey.value))
-const rawCreditMonths = computed(() => getCreditMonths(postedTransactions.value))
-const creditMonths = computed(() => applyCreditAdjustments(rawCreditMonths.value, creditAdjustments.value))
+const creditLedger = computed(() => getCreditLedger(postedTransactions.value))
+const unappliedCreditPayments = computed(() => creditLedger.value.unapplied)
+const outstandingCreditMonths = computed(() => creditMonths.value.filter((month) => month.remaining > 0))
+const overdueCreditExpense = computed(() => outstandingCreditMonths.value
+  .filter((month) => month.month < todayKey.value.slice(0, 7)).reduce((sum, month) => sum + month.remaining, 0))
+const creditMonths = computed(() => applyCreditAdjustments(creditLedger.value.months, creditAdjustments.value))
 const creditExpense = computed(() => creditMonths.value.reduce((sum, month) => sum + month.remaining, 0))
 const creditRemaining = computed(() => Math.max(creditLimit.value - creditExpense.value, 0))
-const cashExpense = computed(() => postedTransactions.value.filter((item) => item.type === 'expense' && item.paymentMethod !== 'credit').reduce((sum, item) => sum + item.amount, 0))
+const cashExpense = computed(() => postedTransactions.value.filter((item) => item.type === 'expense' && (item.sourceType === 'credit-payment' || item.paymentMethod !== 'credit')).reduce((sum, item) => sum + item.amount, 0))
 const cashBeforeCreditPayment = computed(() => postedTransactions.value.filter((item) => item.type === 'income').reduce((sum, item) => sum + item.amount, 0) - cashExpense.value)
 const balanceAfterCreditPayment = computed(() => cashBeforeCreditPayment.value - creditExpense.value)
 const loanedExpense = computed(() => expenseTransactions.value.filter((item) => item.isLoan).reduce((sum, item) => sum + item.amount, 0))
@@ -743,7 +749,8 @@ const currentMonthWeekCount = computed(() => Math.ceil(currentMonthLength.value 
 const weeklyBudgetAllowance = computed(() => Math.round(totalBudget.value / Math.max(currentMonthWeekCount.value, 1)))
 const balance = computed(() => balanceAfterCreditPayment.value)
 const budgetUsage = computed(() => Math.round((totalExpense.value / Math.max(totalBudget.value, 1)) * 100))
-const savingsPercent = computed(() => Math.max(0, Math.round((balance.value / Math.max(totalIncome.value, 1)) * 100)))
+const monthlySavings = computed(() => totalIncome.value - totalExpense.value)
+const savingsPercent = computed(() => totalIncome.value > 0 ? Math.round(monthlySavings.value / totalIncome.value * 100) : 0)
 
 const categoryTotals = computed(() =>
   categories.value.map((category) => ({
@@ -819,18 +826,26 @@ const latestLoans = computed(() =>
     .sort((a, b) => normalizeJalaliDate(b.date).localeCompare(normalizeJalaliDate(a.date)) || b.id - a.id)
     .slice(0, 3),
 )
-const installmentSummaries = computed(() =>
-  installments.value
+const installmentSummaries = computed(() => {
+  const scheduledCounts = new Map<number, number>()
+  for (const month of installmentMonthlySchedule.value) {
+    for (const item of month.items) {
+      if (item.scheduledPaymentDate) scheduledCounts.set(item.planId, (scheduledCounts.get(item.planId) ?? 0) + 1)
+    }
+  }
+  return installments.value
     .map((plan) => {
       const paidIndexes = getPaidInstallmentIndexes(plan)
-      const paidCount = paidIndexes.length
+      const scheduledCount = scheduledCounts.get(plan.id) ?? 0
+      const paidCount = paidIndexes.length - scheduledCount
       const remainingCount = Math.max(plan.totalCount - paidCount, 0)
       const nextIndex = getNextUnpaidInstallmentIndex(plan)
       const nextDueDate = nextIndex >= 0 ? getInstallmentDueDate(plan, nextIndex) : ''
-      const status = getInstallmentStatus(plan)
+      const status = nextIndex < 0 && scheduledCount ? 'scheduled' : getInstallmentStatus(plan)
 
       return {
         ...plan,
+        paidIndexes,
         paidCount,
         lastPaidIndex: paidIndexes.at(-1) ?? -1,
         remainingCount,
@@ -843,8 +858,8 @@ const installmentSummaries = computed(() =>
       if (!a.nextDueDate) return 1
       if (!b.nextDueDate) return -1
       return a.nextDueDate.localeCompare(b.nextDueDate)
-    }),
-)
+    })
+})
 const installmentMonthlySchedule = computed(() => {
   const months = new Map<string, Array<{
     id: string
@@ -854,6 +869,7 @@ const installmentMonthlySchedule = computed(() => {
     amount: number
     dueDate: string
     isPaid: boolean
+    scheduledPaymentDate?: string
   }>>()
 
   installments.value.forEach((plan) => {
@@ -862,20 +878,23 @@ const installmentMonthlySchedule = computed(() => {
       const dueDate = getInstallmentDueDate(plan, index)
       const month = dueDate.slice(0, 7)
       const items = months.get(month) ?? []
-      const isPaid = paidIndexes.has(index)
-      const payment = isPaid ? transactions.value.find((item) =>
+      const recorded = paidIndexes.has(index)
+      const payments = recorded ? transactions.value.filter((item) =>
         item.type === 'expense' && item.sourceType === 'installment' && item.sourceId === String(plan.id)
           && (item.installmentIndex === index || (item.installmentIndex === undefined && item.sourceDate === dueDate)),
-      ) : undefined
+      ) : []
+      const postedPayment = payments.find((item) => normalizeJalaliDate(item.date) <= todayKey.value)
+      const scheduledPayment = postedPayment ? undefined : payments[0]
 
       items.push({
         id: `${plan.id}-${index}`,
         planId: plan.id,
         installmentIndex: index,
         title: plan.title,
-        amount: payment?.amount ?? plan.amount,
+        amount: (postedPayment ?? scheduledPayment)?.amount ?? plan.amount,
         dueDate,
-        isPaid,
+        isPaid: recorded && !scheduledPayment,
+        scheduledPaymentDate: scheduledPayment && normalizeJalaliDate(scheduledPayment.date),
       })
       months.set(month, items)
     }
@@ -1376,7 +1395,7 @@ const statsCashFlowChartData = computed<ChartData<'bar'>>(() => {
     datasets: [
       {
         label: currentMonthYear.value,
-        data: [totalIncome.value, totalExpense.value, Math.max(balance.value, 0)],
+        data: [totalIncome.value, totalExpense.value, monthlySavings.value],
         backgroundColor: ['#34d399', '#fb7185', '#60a5fa'],
         borderRadius: 12,
         borderSkipped: false,
@@ -1415,7 +1434,7 @@ const monthlyTrendPoints = computed(() =>
   Array.from({ length: 6 }, (_, index) => {
     const date = addJalaliMonths(currentJalaliDate, index - 5)
     const prefix = getJalaliMonthPrefix(date)
-    const monthTransactions = transactions.value.filter((item) => normalizeJalaliDate(item.date).startsWith(prefix))
+    const monthTransactions = postedTransactions.value.filter((item) => normalizeJalaliDate(item.date).startsWith(prefix))
     const income = monthTransactions.filter((item) => item.type === 'income').reduce((sum, item) => sum + item.amount, 0)
     const expense = monthTransactions.filter((item) => item.type === 'expense' && item.sourceType !== 'credit-payment').reduce((sum, item) => sum + item.amount, 0)
 
@@ -1429,8 +1448,8 @@ const monthlyTrendPoints = computed(() =>
 )
 
 const hasMonthlyTrendData = computed(() => monthlyTrendPoints.value.some((point) => point.income > 0 || point.expense > 0))
-const commitmentTotal = computed(() => creditExpense.value + monthlyInstallmentDue.value + monthlyRecurringExpenseTotal.value + totalMinimumDebtPayments.value + totalExtraDebtPayments.value)
-const flexibleAfterCommitments = computed(() => Math.max(totalIncome.value - commitmentTotal.value, 0))
+const commitmentTotal = computed(() => creditExpense.value + commitmentInstallmentDue.value)
+const flexibleAfterCommitments = computed(() => Math.max(balanceAfterCommitments.value, 0))
 
 const statsMonthlyTrendChartData = computed<ChartData<'line'>>(() => ({
   labels: monthlyTrendPoints.value.map((point) => point.label),
@@ -1469,16 +1488,14 @@ const statsMonthlyTrendChartData = computed<ChartData<'line'>>(() => ({
 }))
 
 const statsCommitmentChartData = computed<ChartData<'doughnut'>>(() => ({
-  labels: ['اعتبار', 'قسط', 'تکرارشونده', 'بدهی', 'آزاد'],
+  labels: ['اعتبار باز', 'اقساط تا پایان ماه', 'قابل‌خرج'],
   datasets: [{
     data: [
       creditExpense.value,
-      monthlyInstallmentDue.value,
-      monthlyRecurringExpenseTotal.value,
-      totalMinimumDebtPayments.value + totalExtraDebtPayments.value,
+      commitmentInstallmentDue.value,
       flexibleAfterCommitments.value,
     ],
-    backgroundColor: ['#fb7185', '#facc15', '#a78bfa', '#f97316', '#34d399'],
+    backgroundColor: ['#fb7185', '#facc15', '#34d399'],
     borderColor: 'rgba(15, 23, 42, .78)',
     borderWidth: 2,
     hoverOffset: 8,
@@ -1648,6 +1665,7 @@ function getInstallmentStatus(plan: InstallmentPlan) {
 
 function getInstallmentStatusLabel(status: string) {
   if (status === 'completed') return 'تکمیل‌شده'
+  if (status === 'scheduled') return '‏پرداخت برای آینده ثبت شده'
   if (status === 'overdue') return 'عقب‌افتاده'
   if (status === 'upcoming') return 'سررسید نزدیک'
 
@@ -1703,10 +1721,18 @@ function toPersianNumber(value: number | string) {
   return new Intl.NumberFormat('fa-IR', { useGrouping: false }).format(Number(String(value).replace(/\D/g, '') || value))
 }
 
-function parseMoneyInput(value: number | string) {
-  const normalized = normalizeDigits(value).replace(/[^\d]/g, '')
+function readTomanAmount(value: number | string): number | null {
+  const text = normalizeDigits(value).trim()
+  if (!text) return 0
+  if (!/^[\d,٬، \u00a0\u202f]+$/.test(text)) return null
+  const digits = text.replace(/\D/g, '')
+  if (!digits) return null
+  const amount = Number(digits)
+  return Number.isSafeInteger(amount) ? amount : null
+}
 
-  return Number(normalized || 0)
+function parseMoneyInput(value: number | string) {
+  return readTomanAmount(value) ?? 0
 }
 
 function formatMoneyInput(value: number | string) {
@@ -1765,35 +1791,49 @@ function chunkToPersianWords(value: number) {
 
 function updateMoneyInput(target: { amount?: number; budget?: number }, key: 'amount' | 'budget', event: Event) {
   const input = event.target as HTMLInputElement
-  const amount = parseMoneyInput(input.value)
+  const amount = readTomanAmount(input.value)
+  if (amount === null) {
+    input.value = formatMoneyInput(target[key] ?? 0)
+    pushToast('‏مبلغ را به‌صورت عدد صحیح تومان وارد کنید')
+    return
+  }
   target[key] = amount
   input.value = formatMoneyInput(amount)
 }
 
 function updateCreditLimit(event: Event) {
   const input = event.target as HTMLInputElement
-  const amount = Math.max(0, parseMoneyInput(input.value))
+  const amount = readTomanAmount(input.value)
+  if (amount === null) {
+    input.value = formatMoneyInput(creditLimit.value)
+    pushToast('‏مبلغ اعتبار نامعتبر است')
+    return
+  }
   creditLimit.value = amount
   input.value = formatMoneyInput(amount)
 }
 
-function recordCreditPayment(month: string) {
-  if (!canEditPrivateAmount()) return
+function nextTransactionId() {
+  const existingIds = new Set(transactions.value.map((item) => item.id))
+  let id = Date.now()
+  while (existingIds.has(id)) id += 1
+  return id
+}
+
+function recordCreditPayment(month: string, rawAmount: string) {
+  if (deviceReadBlocked.value || !canEditPrivateAmount()) return false
   const creditMonth = creditMonths.value.find((item) => item.month === month)
-  if (!creditMonth?.remaining) return
-  const rawAmount = window.prompt(`مبلغ تسویه اعتبار ${month}`, formatMoneyInput(creditMonth.remaining))
-  if (rawAmount === null) return
-  const value = parseMoneyInput(rawAmount)
-  if (!value || value > creditMonth.remaining) {
-    pushToast('مبلغ باید بیشتر از صفر و حداکثر برابر مانده همان ماه باشد')
-    return
+  const amount = parseMoneyInput(rawAmount)
+  if (!amount || !creditMonth || amount > creditMonth.remaining) {
+    pushToast('‏مبلغ باید مثبت و حداکثر برابر ماندهٔ همان ماه باشد')
+    return false
   }
 
   transactions.value = [{
-    id: Date.now(),
+    id: nextTransactionId(),
     type: 'expense',
     title: `تسویه اعتبار ${month}`,
-    amount: value,
+    amount,
     date: todayKey.value,
     category: 'other',
     description: `تسویه بدهی اعتبار ${month}`,
@@ -1804,7 +1844,8 @@ function recordCreditPayment(month: string) {
     sourceId: month,
     sourceDate: todayKey.value,
   }, ...transactions.value]
-  pushToast('پرداخت بدهی اعتبار ثبت شد ✅', true)
+  pushToast('‏تسویهٔ اعتبار ثبت شد', true)
+  return true
 }
 
 function ignoreCreditDebt(row: { month: string; remaining: number }) {
@@ -1915,6 +1956,14 @@ function openModal(type: TransactionType) {
   isModalOpen.value = true
 }
 
+function openSharedReceipt(text: string) {
+  if (!text.trim() || deviceReadBlocked.value || isModalOpen.value || confirmDialog.isOpen.value) return false
+  isMobileMenuOpen.value = false
+  openModal('expense')
+  Object.assign(form, draftSharedReceipt(text))
+  return true
+}
+
 function editTransaction(item: Transaction) {
   formType.value = item.type
   editingId.value = item.id
@@ -1936,7 +1985,13 @@ function editTransaction(item: Transaction) {
 }
 
 function saveTransaction() {
-  if (!form.title || !form.amount || !form.date) return
+  if (deviceReadBlocked.value || !isModalOpen.value || !form.title.trim()) return
+  const amount = Number(form.amount)
+  const date = normalizeJalaliDate(form.date)
+  if (!Number.isSafeInteger(amount) || amount <= 0 || !parseJalaliInput(date)) {
+    pushToast('‏تاریخ معتبر و مبلغ صحیح و مثبت وارد کنید')
+    return
+  }
   if (formType.value === 'expense' && form.isLoan && !form.loanPerson.trim()) {
     pushToast('نام شخص را وارد کنید')
     return
@@ -1947,11 +2002,11 @@ function saveTransaction() {
     : { category: undefined, categories: undefined }
 
   let payload: Transaction = {
-    id: editingId.value ?? Date.now(),
+    id: editingId.value ?? nextTransactionId(),
     type: formType.value,
     title: form.title,
-    amount: Number(form.amount),
-    date: normalizeJalaliDate(form.date),
+    amount,
+    date,
     category: categoryResolution.category,
     categories: categoryResolution.categories,
     tags: formType.value === 'expense' ? [...new Set(form.subCategories.filter((key) => getTag(key)))] : undefined,
@@ -1964,6 +2019,31 @@ function saveTransaction() {
 
   if (editingId.value) {
     const previous = transactions.value.find((item) => item.id === editingId.value)
+    if (previous?.bankNotificationId || previous?.sourceType === 'bank-notification') {
+      payload.bankNotificationId = previous.bankNotificationId ?? previous.sourceId
+      if (previous.sourceType === 'bank-notification') {
+        payload = { ...payload, sourceType: previous.sourceType, sourceId: previous.sourceId, sourceDate: previous.sourceDate }
+      }
+    }
+    if (previous?.sourceType === 'recurring') {
+      const recurring = recurringItems.value.find((item) => item.id === previous.sourceId)
+      if (payload.type !== previous.type || payload.date > todayKey.value || (recurring && payload.type !== recurring.type)) {
+        pushToast('‏نوع پرداخت دوره‌ای یا تاریخ آن نامعتبر است')
+        return
+      }
+      payload = { ...payload, sourceType: previous.sourceType, sourceId: previous.sourceId, sourceDate: previous.sourceDate }
+    }
+    if (previous?.sourceType === 'manual' && previous.sourceId) {
+      const debt = debts.value.find((item) => item.id === previous.sourceId)
+      const difference = payload.amount - previous.amount
+      if (payload.type !== 'expense' || payload.paymentMethod !== 'cash' || payload.date > todayKey.value
+        || (debt && (difference > debt.remainingAmount || debt.remainingAmount - difference > debt.principalAmount))) {
+        pushToast('‏مبلغ، تاریخ یا روش پرداخت بدهی نامعتبر است')
+        return
+      }
+      if (debt && difference) updateDebt(debt.id, { remainingAmount: debt.remainingAmount - difference })
+      payload = { ...payload, sourceType: previous.sourceType, sourceId: previous.sourceId, sourceDate: payload.date }
+    }
     if (previous?.sourceType === 'installment' && payload.type === 'expense' && payload.date > todayKey.value) {
       pushToast('تاریخ پرداخت قسط نمی‌تواند در آینده باشد')
       return
@@ -1973,15 +2053,18 @@ function saveTransaction() {
         pushToast('تسویه اعتبار باید پرداخت نقدی با تاریخ غیرآینده باشد')
         return
       }
-      const otherTransactions = postedTransactions.value.filter((item) => item.id !== previous.id)
-      const available = previous.sourceId
-        ? getCreditMonths(otherTransactions).find((month) => month.month === previous.sourceId)?.remaining ?? 0
-        : getCreditMonths(otherTransactions).reduce((sum, month) => sum + month.remaining, 0)
-      if (payload.amount > available) {
-        pushToast('مبلغ تسویه از مانده اعتبار پرداخت‌نشده بیشتر است')
+      const originalLedger = creditLedger.value
+      payload = { ...payload, sourceType: previous.sourceType, sourceId: previous.sourceId, sourceDate: payload.date }
+      const revised = [...postedTransactions.value.filter((item) => item.id !== previous.id), payload]
+      const revisedLedger = getCreditLedger(revised)
+      const oldUnapplied = new Map(originalLedger.unapplied.map(({ payment, amount }) => [payment.id, amount]))
+      const oldIgnored = applyCreditAdjustments(originalLedger.months, creditAdjustments.value)
+      const newIgnored = applyCreditAdjustments(revisedLedger.months, creditAdjustments.value)
+      if (revisedLedger.unapplied.some(({ payment, amount }) => amount > (oldUnapplied.get(payment.id) ?? 0))
+        || oldIgnored.some((row) => row.ignored > (newIgnored.find((next) => next.month === row.month)?.ignored ?? 0))) {
+        pushToast('‏مبلغ یا تاریخ تسویه با ماندهٔ قابل پرداخت اعتبار سازگار نیست')
         return
       }
-      payload = { ...payload, sourceType: previous.sourceType, sourceId: previous.sourceId, sourceDate: previous.sourceDate }
     }
     if (previous?.sourceType === 'installment') {
       if (payload.type === 'expense') {
@@ -2003,10 +2086,28 @@ function saveTransaction() {
 function removeTransaction(id: number) {
   const transaction = transactions.value.find((item) => item.id === id)
   if (!transaction) return
-  const message = `تراکنش «${transaction.title}» حذف شود؟`
+  const accountId = cloudAccountId
   confirmDialog.executeWithConfirm(() => {
+    if (deviceReadBlocked.value || accountId !== cloudAccountId || !transactions.value.includes(transaction)) return
+    const debt = transaction.sourceType === 'manual'
+      ? debts.value.find((item) => item.id === transaction.sourceId)
+      : undefined
+    if (debt) {
+      const remaining = debt.remainingAmount + transaction.amount
+      if (remaining > debt.principalAmount || !Number.isSafeInteger(remaining)) {
+        pushToast('‏بازگردانی پرداخت با ماندهٔ فعلی بدهی سازگار نیست')
+        return
+      }
+      updateDebt(debt.id, { remainingAmount: remaining })
+    }
     reopenInstallmentPayment(transaction)
     transactions.value = transactions.value.filter((item) => item.id !== id)
+    if (transaction.sourceType === 'recurring' && transaction.sourceId) {
+      const recurring = recurringItems.value.find((item) => item.id === transaction.sourceId)
+      if (recurring && recurring.lastAppliedDate === transaction.sourceDate) {
+        updateRecurringItem(recurring.id, { lastAppliedDate: undefined })
+      }
+    }
     pushToast('حذف شد 🗑️', true)
   }, {
     title: '‏حذف تراکنش',
@@ -2031,7 +2132,7 @@ async function refreshBankNotifications(showToast = false) {
 
     Object.assign(bankNotificationStatus, status)
     bankApps.value = apps.apps
-    bankSuggestions.value = suggestions.suggestions.map((suggestion) => ({
+    bankSuggestions.value = suggestions.suggestions.filter((item) => !hasBankSuggestion(item.id)).map((suggestion) => ({
       ...suggestion,
       amount: getBankSuggestionAmount(suggestion),
     }))
@@ -2066,34 +2167,92 @@ async function updateSelectedBankPackage(event: Event) {
   }
 }
 
-async function acceptBankSuggestion(suggestion: BankNotificationSuggestion) {
-  const category = categories.value.some((item) => item.key === suggestion.category)
-    ? suggestion.category
-    : categories.value.some((item) => item.key === 'shopping')
-      ? 'shopping'
-      : 'other'
+type BankMatch = { kind: 'transaction' | 'installment'; id: number; title: string; date: string; index?: number }
 
-  const date = suggestion.postTime ? formatJalaliInputDate(toJalali(new Date(suggestion.postTime))) : todayKey.value
-  const payload: Transaction = {
-    id: Date.now(),
-    type: 'expense',
-    title: suggestion.title || 'هزینه بلو بانک',
-    amount: getBankSuggestionAmount(suggestion),
-    date,
-    category,
-    description: `ثبت‌شده از اعلان ${suggestion.sourceApp}\n${suggestion.rawText}`,
-    paymentMethod: 'cash',
-    isEssential: true,
-    isLoan: false,
-    sourceType: 'bank-notification',
-    sourceId: suggestion.id,
-    sourceDate: date,
+function bankSuggestionDate(suggestion: BankNotificationSuggestion) {
+  return suggestion.postTime ? formatJalaliInputDate(toJalali(new Date(suggestion.postTime))) : todayKey.value
+}
+
+function hasBankSuggestion(id: string) {
+  return transactions.value.some((item) => item.bankNotificationId === id
+    || (item.sourceType === 'bank-notification' && item.sourceId === id))
+}
+
+function getBankSuggestionMatches(suggestion: BankNotificationSuggestion): BankMatch[] {
+  const date = bankSuggestionDate(suggestion)
+  const amount = getBankSuggestionAmount(suggestion)
+  const manual: BankMatch[] = transactions.value
+    .filter((item) => item.type === 'expense' && (!item.sourceType || item.sourceType === 'manual')
+      && !item.sourceId && !item.isLoan && !item.bankNotificationId && item.amount === amount
+      && normalizeJalaliDate(item.date) === date && item.paymentMethod !== 'credit')
+    .map((item) => ({ kind: 'transaction', id: item.id, title: item.title, date: item.date }))
+  return [...manual, ...installments.value.flatMap((plan): BankMatch[] => {
+    const index = getNextUnpaidInstallmentIndex(plan)
+    if (index < 0 || plan.amount !== amount || date > todayKey.value) return []
+    const due = getInstallmentDueDate(plan, index)
+    const day = parseJalaliInput(due)
+    if (!day || date < formatJalaliInputDate(addJalaliDays(day, -3))
+      || date > formatJalaliInputDate(addJalaliDays(day, 3))) return []
+    return [{ kind: 'installment', id: plan.id, title: plan.title, date: due, index }]
+  })]
+}
+
+async function acceptBankSuggestion(suggestion: BankNotificationSuggestion, selection?: BankMatch) {
+  if (deviceReadBlocked.value || hasBankSuggestion(suggestion.id)) return
+  const accountId = cloudAccountId
+  if (selection || getBankSuggestionMatches(suggestion).length) {
+    const ok = await confirmDialog.askConfirm({
+      title: selection ? '‏تأیید تطبیق پرداخت' : '‏ثبت هزینهٔ جداگانه',
+      message: selection ? `‏این اعلان به «${selection.title}» متصل شود؟`
+        : '‏برای این اعلان مورد مشابهی پیدا شده است. هزینهٔ جداگانه ثبت شود؟',
+      confirmText: selection ? '‏تطبیق پرداخت' : '‏ثبت جداگانه',
+    })
+    if (!ok || accountId !== cloudAccountId || deviceReadBlocked.value || hasBankSuggestion(suggestion.id)
+      || !bankSuggestions.value.some((item) => item.id === suggestion.id)) return
   }
 
-  transactions.value = [payload, ...transactions.value]
+  const match = selection && getBankSuggestionMatches(suggestion)
+    .find((item) => item.kind === selection.kind && item.id === selection.id && item.index === selection.index && item.date === selection.date)
+  if (selection && !match) {
+    pushToast('‏مورد انتخاب‌شده تغییر کرده است')
+    return
+  }
+
+  const amount = getBankSuggestionAmount(suggestion)
+  if (!Number.isSafeInteger(amount) || amount <= 0) return
+  const date = bankSuggestionDate(suggestion)
+  const description = `ثبت‌شده از اعلان ${suggestion.sourceApp}
+${suggestion.rawText}`
+  const previousTransactions = transactions.value
+  const previousInstallments = installments.value
+  if (match?.kind === 'transaction') {
+    transactions.value = transactions.value.map((item) => item.id === match.id
+      ? { ...item, bankNotificationId: suggestion.id, description: [item.description, description].filter(Boolean).join('\n') }
+      : item)
+  } else if (match?.kind === 'installment') {
+    const plan = installments.value.find((item) => item.id === match.id)!
+    if (!payInstallment(plan, { date, description, bankNotificationId: suggestion.id })) return
+  } else {
+    const category = categories.value.some((item) => item.key === suggestion.category)
+      ? suggestion.category
+      : categories.value.some((item) => item.key === 'shopping') ? 'shopping' : 'other'
+    transactions.value = [{
+      id: nextTransactionId(), type: 'expense', title: suggestion.title || '‏هزینهٔ بانکی', amount,
+      date, category, description, paymentMethod: 'cash', isEssential: true, isLoan: false,
+      sourceType: 'bank-notification', sourceId: suggestion.id, sourceDate: date,
+      bankNotificationId: suggestion.id,
+    }, ...transactions.value]
+  }
+
+  if (!persistDeviceSnapshot()) {
+    transactions.value = previousTransactions
+    installments.value = previousInstallments
+    pushToast('‏پرداخت ذخیره نشد')
+    return
+  }
   bankSuggestions.value = bankSuggestions.value.filter((item) => item.id !== suggestion.id)
   await markBankSuggestion(suggestion.id, 'accepted')
-  pushToast('هزینه از اعلان ثبت شد ✅', true)
+  pushToast(match ? '‏پرداخت تطبیق داده شد' : '‏هزینه از اعلان ثبت شد', true)
 }
 
 async function dismissBankSuggestion(id: string) {
@@ -2120,7 +2279,12 @@ function formatSuggestionDate(postTime: number) {
 
 function updateBudget(category: CategoryKey, event: Event) {
   const input = event.target as HTMLInputElement
-  const amount = Math.max(0, parseMoneyInput(input.value))
+  const amount = readTomanAmount(input.value)
+  if (amount === null) {
+    input.value = formatMoneyInput(budgets.value.find((goal) => goal.category === category)?.budget ?? 0)
+    pushToast('‏مبلغ بودجه نامعتبر است')
+    return
+  }
   budgets.value = budgets.value.map((goal) => (goal.category === category ? { ...goal, budget: amount } : goal))
   input.value = formatMoneyInput(amount)
   pushToast('بودجه به‌روزرسانی شد ✨', true)
@@ -2278,6 +2442,11 @@ function addInstallmentPlan() {
   const dueDay = Math.min(31, Math.max(1, Math.trunc(Number(installmentForm.dueDay) || 1)))
 
   if (!title || !amount || !installmentForm.startDate) return
+  if (!Number.isSafeInteger(amount) || !Number.isSafeInteger(totalCount)
+    || !Number.isSafeInteger(amount * totalCount) || !parseJalaliInput(normalizeJalaliDate(installmentForm.startDate))) {
+    pushToast('‏تاریخ، مبلغ یا تعداد اقساط نامعتبر است')
+    return
+  }
 
   const plan: InstallmentPlan = {
     id: Date.now(),
@@ -2331,20 +2500,26 @@ function cancelInstallmentEdit() {
   resetInstallmentForm()
 }
 
-function payInstallment(plan: InstallmentPlan) {
-  const index = getNextUnpaidInstallmentIndex(plan)
-  if (index < 0) return
+function payInstallment(plan: InstallmentPlan, payment?: { date: string; description?: string; bankNotificationId?: string }) {
+  const currentPlan = installments.value.find((item) => item.id === plan.id)
+  if (!currentPlan || deviceReadBlocked.value) return false
+  const index = getNextUnpaidInstallmentIndex(currentPlan)
+  const date = payment?.date ?? todayKey.value
+  if (index < 0 || index !== getNextUnpaidInstallmentIndex(plan) || !parseJalaliInput(date) || date > todayKey.value
+    || currentPlan.amount !== plan.amount || !Number.isSafeInteger(currentPlan.amount) || currentPlan.amount <= 0
+    || getInstallmentDueDate(currentPlan, index) !== getInstallmentDueDate(plan, index)) return false
 
-  const dueDate = getInstallmentDueDate(plan, index)
+  const dueDate = getInstallmentDueDate(currentPlan, index)
   const transaction: Transaction = {
-    id: Date.now(),
+    id: nextTransactionId(),
     type: 'expense',
-    title: `قسط: ${plan.title}`,
-    amount: plan.amount,
-    date: dueDate,
-    category: plan.category,
-    description: [`سررسید قسط: ${dueDate}`, plan.description].filter(Boolean).join('\n'),
-    paymentMethod: plan.paymentMethod,
+    title: `قسط: ${currentPlan.title}`,
+    amount: currentPlan.amount,
+    date,
+    category: currentPlan.category,
+    description: [`سررسید قسط: ${dueDate}`, currentPlan.description, payment?.description].filter(Boolean).join('\n'),
+    paymentMethod: payment?.bankNotificationId ? 'cash' : currentPlan.paymentMethod,
+    bankNotificationId: payment?.bankNotificationId,
     isEssential: true,
     isLoan: false,
     sourceType: 'installment',
@@ -2357,7 +2532,21 @@ function payInstallment(plan: InstallmentPlan) {
   installments.value = installments.value.map((item) =>
     item.id === plan.id ? { ...item, ...setInstallmentPaid(item, index, true) } : item,
   )
-  pushToast('قسط پرداخت و هزینه ثبت شد ✅', true)
+  if (!payment?.bankNotificationId) pushToast('قسط پرداخت و هزینه ثبت شد ✅', true)
+  return true
+}
+
+function requestInstallmentPayment(plan: InstallmentPlan) {
+  const index = getNextUnpaidInstallmentIndex(plan)
+  if (index < 0 || !canEditPrivateAmount()) return
+  const accountId = cloudAccountId
+  confirmDialog.executeWithConfirm(() => {
+    if (cloudAccountId === accountId) payInstallment(plan)
+  }, {
+    title: '‏ثبت پرداخت قسط',
+    message: `‏پرداخت «${plan.title}» به مبلغ ${formatMoney(plan.amount)}، با تاریخ امروز ثبت شود؟`,
+    confirmText: '‏ثبت پرداخت',
+  })
 }
 
 function undoInstallmentPayment(planId: number, index: number) {
@@ -2784,14 +2973,15 @@ function getGoalTransactions(goalId: string) {
 async function refreshMarketRates() {
   if (marketRatesLoading.value) return
   const config = useRuntimeConfig()
-  if (!config.public.brsApiKey) {
+  if (!config.public.releaseFeatures.marketRates) return
+  if (!config.public.marketRatesKey) {
     marketRatesError.value = 'کلید API در تنظیمات محیطی ثبت نشده است.'
     return
   }
   marketRatesLoading.value = true
   marketRatesError.value = ''
   try {
-    const response = await $fetch<any>(`https://api.brsapi.ir/Market/Gold_Currency.php?key=${encodeURIComponent(config.public.brsApiKey)}`)
+    const response = await $fetch<any>(`https://api.brsapi.ir/Market/Gold_Currency.php?key=${encodeURIComponent(config.public.marketRatesKey)}`)
     const rows = Array.isArray(response)
       ? response
       : [
@@ -2914,13 +3104,10 @@ function toggleRecurringItem(id: string) {
 function getRecurringNextDueDate(item: BudgetyarRecurringItem) {
   if (!item.isActive) return ''
 
+  const handled = getHandledRecurringDates(item)
   let cursor = getPlanningRecurringNextDueDate({ ...item, lastAppliedDate: undefined }, item.startDate)
-
-  for (let guard = 0; guard < 240 && cursor; guard += 1) {
-    if (item.endDate && cursor > item.endDate) return ''
-    const isHandled = item.lastAppliedDate === cursor || item.skippedDates?.includes(cursor)
-    if (!isHandled && cursor <= todayKey.value) return cursor
-    if (cursor > todayKey.value) return cursor
+  while (cursor && (!item.endDate || cursor <= item.endDate)) {
+    if (!handled.has(cursor)) return cursor
     cursor = getNextRecurringDateAfter(item, cursor)
   }
 
@@ -2928,12 +3115,13 @@ function getRecurringNextDueDate(item: BudgetyarRecurringItem) {
 }
 
 function markRecurringItemPaid(item: BudgetyarRecurringItem, dueDate = getRecurringNextDueDate(item)) {
-  if (!dueDate || transactions.value.some((transaction) => transaction.sourceType === 'recurring' && transaction.sourceId === item.id && transaction.sourceDate === dueDate)) {
+  const current = recurringItems.value.find((entry) => entry.id === item.id)
+  if (deviceReadBlocked.value || !current || !dueDate || getRecurringNextDueDate(current) !== dueDate) {
     pushToast('این نوبت قبلا ثبت شده است')
     return
   }
 
-  transactions.value = [createTransactionFromRecurringItem(item, dueDate), ...transactions.value]
+  transactions.value = [createTransactionFromRecurringItem(current, dueDate), ...transactions.value]
   updateRecurringItem(item.id, { lastAppliedDate: dueDate })
   pushToast(item.isSubscription ? 'تمدید اشتراک با موفقیت ثبت شد ✅' : 'نوبت تکراری به تراکنش تبدیل شد ✅', true)
 }
@@ -2947,11 +3135,11 @@ function skipRecurringOccurrence(item: BudgetyarRecurringItem, dueDate = getRecu
 
 function createTransactionFromRecurringItem(item: BudgetyarRecurringItem, dueDate = getRecurringNextDueDate(item)): Transaction {
   return {
-    id: Date.now(),
+    id: nextTransactionId(),
     type: item.type,
     title: item.title,
     amount: item.amount,
-    date: dueDate || todayKey.value,
+    date: todayKey.value,
     category: item.type === 'expense' ? item.categoryId ?? 'other' : undefined,
     description: item.note,
     paymentMethod: item.type === 'expense' ? item.paymentMethod ?? 'cash' : undefined,
@@ -3012,11 +3200,19 @@ function getCashflowEvents() {
   const planningEndDate = formatJalaliInputDate({ ...lastMonth, day: getJalaliMonthLength(lastMonth.year, lastMonth.month) })
   const scheduledEvents: typeof events = []
 
-  scheduledEvents.push(...getForecastInstallmentEvents(unpaidInstallmentOccurrences.value, todayKey.value, planningEndDate))
+  scheduledEvents.push(...getForecastInstallmentEvents(
+    unpaidInstallmentOccurrences.value.filter((item) => !item.scheduledPaymentDate), todayKey.value, planningEndDate,
+  ))
+  for (const item of transactions.value) {
+    const date = normalizeJalaliDate(item.date)
+    if (date <= todayKey.value || date > planningEndDate || item.sourceType === 'credit-payment') continue
+    const source = item.sourceType === 'installment' || item.sourceType === 'recurring' ? item.sourceType : undefined
+    scheduledEvents.push({ date, amount: item.amount, kind: item.type, source })
+  }
 
   activeRecurringItems.value.forEach((item) => {
-    getRecurringOccurrences(item, todayKey.value, planningEndDate).forEach((date) => {
-      scheduledEvents.push({ date, amount: item.amount, kind: item.type, source: 'recurring' })
+    getRecurringOccurrences(item, planningEndDate).forEach((count, date) => {
+      scheduledEvents.push({ date, amount: item.amount * count, kind: item.type, source: 'recurring' })
     })
   })
 
@@ -3053,18 +3249,28 @@ function getCashflowEvents() {
   return events
 }
 
-function getRecurringOccurrences(item: BudgetyarRecurringItem, startDate: string, endDate: string) {
-  const occurrences: string[] = []
-  const recordedDates = new Set(transactions.value
-    .filter((transaction) => transaction.sourceType === 'recurring' && transaction.sourceId === item.id)
-    .map((transaction) => transaction.sourceDate))
-  let cursor = getPlanningRecurringNextDueDate({ ...item, lastAppliedDate: undefined }, startDate)
+function getHandledRecurringDates(item: BudgetyarRecurringItem) {
+  const handled = new Set(item.skippedDates ?? [])
+  if (item.lastAppliedDate) handled.add(item.lastAppliedDate)
+  for (const transaction of transactions.value) {
+    if (transaction.sourceType === 'recurring' && transaction.sourceId === item.id && transaction.sourceDate) {
+      handled.add(transaction.sourceDate)
+    }
+  }
+  return handled
+}
 
-  for (let guard = 0; guard < 150 && cursor && cursor <= endDate; guard += 1) {
-    if ((!item.endDate || cursor <= item.endDate) && !item.skippedDates?.includes(cursor) && !recordedDates.has(cursor) && item.lastAppliedDate !== cursor) occurrences.push(cursor)
+function getRecurringOccurrences(item: BudgetyarRecurringItem, endDate: string) {
+  const occurrences = new Map<string, number>()
+  const handled = getHandledRecurringDates(item)
+  let cursor = getPlanningRecurringNextDueDate({ ...item, lastAppliedDate: undefined }, item.startDate)
+  while (cursor && cursor <= endDate && (!item.endDate || cursor <= item.endDate)) {
+    if (!handled.has(cursor)) {
+      const date = cursor < todayKey.value ? todayKey.value : cursor
+      occurrences.set(date, (occurrences.get(date) ?? 0) + 1)
+    }
     cursor = getNextRecurringDateAfter(item, cursor)
   }
-
   return occurrences
 }
 
@@ -3202,7 +3408,7 @@ function createPurchaseTransaction() {
   if (!purchaseForm.amount) return
 
   transactions.value = [{
-    id: Date.now(),
+    id: nextTransactionId(),
     type: 'expense',
     title: purchaseForm.note.trim() || 'خرید برنامه‌ریزی‌شده',
     amount: Math.max(0, Number(purchaseForm.amount) || 0),
@@ -3320,18 +3526,19 @@ function toggleDebt(id: string) {
 }
 
 function recordDebtPayment(debt: BudgetyarDebt, amount = 0) {
-  if (!canEditPrivateAmount()) return
-  const rawAmount = amount || window.prompt('مبلغ پرداخت بدهی', formatMoneyInput(debt.remainingAmount))
+  const current = debts.value.find((item) => item.id === debt.id)
+  if (deviceReadBlocked.value || !current?.isActive || current.remainingAmount <= 0 || !canEditPrivateAmount()) return
+  const rawAmount = amount || window.prompt('مبلغ پرداخت بدهی', formatMoneyInput(current.remainingAmount))
   if (rawAmount === null) return
   const value = typeof rawAmount === 'number' ? rawAmount : parseMoneyInput(rawAmount)
-  if (!Number.isFinite(value) || value <= 0 || value > debt.remainingAmount) {
+  if (!Number.isSafeInteger(value) || value <= 0 || value > current.remainingAmount) {
     pushToast('مبلغ پرداخت باید بیشتر از صفر و حداکثر برابر مانده بدهی باشد')
     return
   }
 
-  updateDebt(debt.id, { remainingAmount: Math.max(0, debt.remainingAmount - value) })
+  updateDebt(current.id, { remainingAmount: current.remainingAmount - value })
   transactions.value = [{
-    id: Date.now(),
+    id: nextTransactionId(),
     type: 'expense',
     title: `پرداخت بدهی: ${debt.title}`,
     amount: value,
@@ -3557,9 +3764,19 @@ function getExportDateStamp() {
   return new Date().toISOString().slice(0, 10)
 }
 
-function escapeCsvCell(value: string | number | undefined) {
+function spreadsheetText(value: string | number | undefined) {
   const text = String(value ?? '')
-  return `"${text.replace(/"/g, '""')}"`
+  return typeof value === 'string' && text !== '-' && /^[\s\u200e\u200f]*[=+@-]/.test(text) ? `'${text}` : text
+}
+
+function escapeCsvCell(value: string | number | undefined) {
+  return `"${spreadsheetText(value).replace(/"/g, '""')}"`
+}
+
+function escapeReportCell(value: string | number | undefined) {
+  return spreadsheetText(value).replace(/[&<>]/g, (character) => (
+    character === '&' ? '&amp;' : character === '<' ? '&lt;' : '&gt;'
+  ))
 }
 
 function getSortedTransactions() {
@@ -3591,7 +3808,7 @@ function getNecessityLabel(item: Transaction) {
 }
 
 function buildCsvReport() {
-  const headers = ['نوع', 'عنوان', 'دسته', 'تاریخ', 'مبلغ', 'روش پرداخت', 'ضرورت', 'قرض به', 'توضیحات']
+  const headers = ['نوع', 'عنوان', 'دسته', 'تاریخ', 'مبلغ (تومان)', 'روش پرداخت', 'ضرورت', 'قرض به', 'توضیحات']
   const rows = getSortedTransactions().map((item) => [
     item.type === 'income' ? 'درآمد' : 'هزینه',
     item.title,
@@ -3603,7 +3820,7 @@ function buildCsvReport() {
     item.loanPerson ?? '',
     item.description ?? '',
   ])
-  const installmentHeaders = ['عنوان قسط', 'دسته', 'مبلغ هر قسط', 'سررسید بعدی', 'پرداخت شده', 'کل اقساط', 'وضعیت', 'روش پرداخت', 'توضیحات']
+  const installmentHeaders = ['عنوان قسط', 'دسته', 'مبلغ هر قسط (تومان)', 'سررسید بعدی', 'پرداخت شده', 'کل اقساط', 'وضعیت', 'روش پرداخت', 'توضیحات']
   const installmentRows = installmentSummaries.value.map((item) => [
     item.title,
     getCategory(item.category).label,
@@ -3630,28 +3847,28 @@ function buildCsvReport() {
 function buildExcelReport() {
   const rows = getSortedTransactions().map((item) => `
     <tr>
-      <td>${item.type === 'income' ? 'درآمد' : 'هزینه'}</td>
-      <td>${item.title}</td>
-      <td>${getTransactionCategoryLabel(item)}</td>
-      <td>${item.date}</td>
-      <td>${item.amount}</td>
-      <td>${getPaymentMethodLabel(item)}</td>
-      <td>${getNecessityLabel(item)}</td>
-      <td>${item.loanPerson ?? ''}</td>
-      <td>${item.description ?? ''}</td>
+      <td>${escapeReportCell(item.type === 'income' ? 'درآمد' : 'هزینه')}</td>
+      <td>${escapeReportCell(item.title)}</td>
+      <td>${escapeReportCell(getTransactionCategoryLabel(item))}</td>
+      <td>${escapeReportCell(item.date)}</td>
+      <td>${escapeReportCell(item.amount)}</td>
+      <td>${escapeReportCell(getPaymentMethodLabel(item))}</td>
+      <td>${escapeReportCell(getNecessityLabel(item))}</td>
+      <td>${escapeReportCell(item.loanPerson ?? '')}</td>
+      <td>${escapeReportCell(item.description ?? '')}</td>
     </tr>
   `).join('')
   const installmentRows = installmentSummaries.value.map((item) => `
     <tr>
-      <td>${item.title}</td>
-      <td>${getCategory(item.category).label}</td>
-      <td>${item.amount}</td>
-      <td>${item.nextDueDate || '-'}</td>
-      <td>${item.paidCount}</td>
-      <td>${item.totalCount}</td>
-      <td>${item.statusLabel}</td>
-      <td>${item.paymentMethod === 'credit' ? 'اعتباری' : 'نقدی'}</td>
-      <td>${item.description ?? ''}</td>
+      <td>${escapeReportCell(item.title)}</td>
+      <td>${escapeReportCell(getCategory(item.category).label)}</td>
+      <td>${escapeReportCell(item.amount)}</td>
+      <td>${escapeReportCell(item.nextDueDate || '-')}</td>
+      <td>${escapeReportCell(item.paidCount)}</td>
+      <td>${escapeReportCell(item.totalCount)}</td>
+      <td>${escapeReportCell(item.statusLabel)}</td>
+      <td>${escapeReportCell(item.paymentMethod === 'credit' ? 'اعتباری' : 'نقدی')}</td>
+      <td>${escapeReportCell(item.description ?? '')}</td>
     </tr>
   `).join('')
 
@@ -3678,14 +3895,14 @@ function buildExcelReport() {
   <h2>تراکنش‌ها</h2>
   <table>
     <thead>
-      <tr><th>نوع</th><th>عنوان</th><th>دسته</th><th>تاریخ</th><th>مبلغ</th><th>روش پرداخت</th><th>ضرورت</th><th>قرض به</th><th>توضیحات</th></tr>
+      <tr><th>نوع</th><th>عنوان</th><th>دسته</th><th>تاریخ</th><th>مبلغ (تومان)</th><th>روش پرداخت</th><th>ضرورت</th><th>قرض به</th><th>توضیحات</th></tr>
     </thead>
     <tbody>${rows}</tbody>
   </table>
   <h2>قسط‌ها</h2>
   <table>
     <thead>
-      <tr><th>عنوان</th><th>دسته</th><th>مبلغ هر قسط</th><th>سررسید بعدی</th><th>پرداخت شده</th><th>کل اقساط</th><th>وضعیت</th><th>روش پرداخت</th><th>توضیحات</th></tr>
+      <tr><th>عنوان</th><th>دسته</th><th>مبلغ هر قسط (تومان)</th><th>سررسید بعدی</th><th>پرداخت شده</th><th>کل اقساط</th><th>وضعیت</th><th>روش پرداخت</th><th>توضیحات</th></tr>
     </thead>
     <tbody>${installmentRows}</tbody>
   </table>
@@ -5188,7 +5405,7 @@ export function useBudgetyar() {
     installPrompt, isStandalone, isAndroidNative, isNotificationsLoading, bankApps, bankSuggestions, selectedBankPackage, bankNotificationStatus,
     expenseShareCanvas, categoryBarCanvas, trendLineCanvas, statsExpenseMixCanvas, statsBudgetUsageCanvas, statsDailyExpenseCanvas, statsWeeklyFlowCanvas, statsCashFlowCanvas, statsEssentialCanvas, statsPaymentMethodCanvas, statsMonthlyTrendCanvas, statsCommitmentCanvas,
     currentMonthTransactions, currentWeekTransactions, expenseTransactions, incomeTransactions, weeklyExpenseTransactions, weeklyIncomeTransactions,
-    totalIncome, totalExpense, creditMonths, creditExpense, creditRemaining, cashExpense, cashBeforeCreditPayment, balanceAfterCreditPayment, balanceAfterCommitments,
+    totalIncome, totalExpense, monthlySavings, creditMonths, outstandingCreditMonths, overdueCreditExpense, unappliedCreditPayments, creditExpense, creditRemaining, cashExpense, cashBeforeCreditPayment, balanceAfterCreditPayment, balanceAfterCommitments,
     loanedExpense, essentialExpense, nonEssentialExpense, weeklyIncome, weeklyExpense, weeklyCreditExpense, weeklyBalance, totalBudget, weeklyBudgetAllowance, balance, budgetUsage, savingsPercent,
     categoryTotals, weeklyCategoryBudgets, weeklyBudgetAnalysis, sortedCategoryTotals, visibleCategoryTotals, safeMaxCategory, highestExpense, lowestExpense, todayExpense, todayIncome, averageDailyExpense, latestExpenses, latestLoans,
     installmentSummaries, installmentMonthlySchedule, activeInstallmentSummaries, overdueInstallments, upcomingInstallments, dueInstallmentsThisMonth, monthlyInstallmentDue, commitmentInstallmentDue, balanceDeductionBreakdown,
@@ -5205,7 +5422,7 @@ export function useBudgetyar() {
     formatMoney: privateFormatter(formatMoney), formatCompact: privateFormatter(formatCompact), formatMoneyWords: privateFormatter(formatMoneyWords),
     getTransactionCategories, getTransactionSubCategories, toggleSubCategory, addTag, deleteTag,
     tags, getTag, resetBudgetAmounts,
-    selectSection, openModal, editTransaction, saveTransaction, removeTransaction, refreshBankNotifications, openNotificationAccessSettings, updateSelectedBankPackage, acceptBankSuggestion, dismissBankSuggestion, formatSuggestionDate, updateMoneyInput, updateCreditLimit, recordCreditPayment, ignoreCreditMonth, restoreIgnoredCredit, updateBudget, addCategory, renameCategory, deleteCategory, addInstallmentPlan, editInstallmentPlan, cancelInstallmentEdit, payInstallment, undoInstallmentPayment, removeInstallmentPlan,
+    selectSection, openModal, openSharedReceipt, editTransaction, saveTransaction, removeTransaction, refreshBankNotifications, openNotificationAccessSettings, updateSelectedBankPackage, acceptBankSuggestion, getBankSuggestionMatches, dismissBankSuggestion, formatSuggestionDate, updateMoneyInput, updateCreditLimit, recordCreditPayment, ignoreCreditMonth, restoreIgnoredCredit, updateBudget, addCategory, renameCategory, deleteCategory, addInstallmentPlan, editInstallmentPlan, cancelInstallmentEdit, payInstallment, requestInstallmentPayment, undoInstallmentPayment, removeInstallmentPlan,
     addGoal, editGoal, updateGoal, deleteGoal, archiveGoal, pauseGoal, resumeGoal, addGoalContribution, withdrawFromGoal, getGoalProgress, getGoalRemainingAmount, getGoalSuggestedMonthlySaving, getGoalSuggestedWeeklySaving, getGoalUnitLabel, getGoalTransactionTypeLabel, getGoalEstimatedValue, getGoalTrackingModeLabel, getGoalHealthLabel, getGoalScenario, getGoalTransactions, getGoalSummary, getGoalSavedValue, getGoalTargetValue,
     formatGoalAmount: privateFormatter(formatGoalAmount), formatGoalTrackedAmount: privateFormatter(formatGoalTrackedAmount),
     addRecurringItem, editRecurringItem, updateRecurringItem, deleteRecurringItem, toggleRecurringItem, getRecurringNextDueDate, markRecurringItemPaid, skipRecurringOccurrence, createTransactionFromRecurringItem, getRecurringStatusLabel, createPurchaseTransaction, setThemeMode, refreshMarketRates, getDaysUntilDue, resetRecurringForm,
@@ -5437,13 +5654,6 @@ export function startBudgetyar() {
     () => { if (persistDeviceSnapshot()) scheduleCloudAutoSync() },
     { deep: true },
   )
-
-  watch(rawCreditMonths, (months) => {
-    if (deviceReadBlocked.value || deviceLoading) return
-    const open = new Set(months.filter((month) => month.remaining > 0).map((month) => month.month))
-    const next = Object.fromEntries(Object.entries(creditAdjustments.value).filter(([month]) => open.has(month)))
-    if (Object.keys(next).length !== Object.keys(creditAdjustments.value).length) creditAdjustments.value = next
-  })
 
   watch(themeMode, (value) => {
     saveDeviceValue(THEME_STORAGE_KEY, () => value)

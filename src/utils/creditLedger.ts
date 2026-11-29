@@ -1,3 +1,5 @@
+import { parseJalaliInput } from './jalali'
+
 export interface CreditLedgerTransaction {
   type: 'income' | 'expense'
   amount: number
@@ -26,47 +28,53 @@ export function applyCreditAdjustments(months: CreditMonth[], adjustments: Recor
   })
 }
 
-export function getCreditMonths(transactions: CreditLedgerTransaction[]): CreditMonth[] {
+export function getCreditLedger<T extends CreditLedgerTransaction>(transactions: T[]) {
   const months = new Map<string, CreditMonth>()
-  const payments: CreditLedgerTransaction[] = []
+  const unapplied: Array<{ payment: T; amount: number }> = []
+  const entries = transactions.flatMap((item) => {
+    if (item.type !== 'expense' || !Number.isFinite(item.amount) || item.amount <= 0
+      || (item.sourceType !== 'credit-payment' && item.paymentMethod !== 'credit')) return []
+    const parsed = parseJalaliInput(item.date)
+    if (!parsed) return []
+    const month = `${parsed.year}/${String(parsed.month).padStart(2, '0')}`
+    return [{ item, month, day: parsed.day }]
+  }).sort((a, b) => a.month.localeCompare(b.month) || a.day - b.day || priority(a.item) - priority(b.item))
 
-  for (const item of transactions) {
-    if (item.type !== 'expense' || !Number.isFinite(item.amount) || item.amount <= 0) continue
-    if (item.sourceType === 'credit-payment') {
-      payments.push(item)
+  for (const { item, month } of entries) {
+    if (item.sourceType !== 'credit-payment') {
+      const row = months.get(month) ?? { month, purchases: 0, paid: 0, remaining: 0 }
+      row.purchases += item.amount
+      row.remaining += item.amount
+      months.set(month, row)
       continue
     }
-    if (item.paymentMethod !== 'credit') continue
 
-    const month = item.date.slice(0, 7)
-    const row = months.get(month) ?? { month, purchases: 0, paid: 0, remaining: 0 }
-    row.purchases += item.amount
-    months.set(month, row)
-  }
-
-  const rows = [...months.values()].sort((a, b) => a.month.localeCompare(b.month))
-  for (const payment of payments.filter((item) => item.sourceId && months.has(item.sourceId))) {
-    const row = months.get(payment.sourceId!)!
-    row.paid = Math.min(row.purchases, row.paid + payment.amount)
-  }
-
-  // Older settlements had no linked month and originally reduced their payment month's bill.
-  for (const payment of payments.filter((item) => !item.sourceId || !months.has(item.sourceId)).sort((a, b) => a.date.localeCompare(b.date))) {
-    let amount = payment.amount
-    const sameMonth = months.get(payment.date.slice(0, 7))
-    if (sameMonth) {
-      const applied = Math.min(amount, sameMonth.purchases - sameMonth.paid)
-      sameMonth.paid += applied
-      amount -= applied
-    }
-    for (const row of rows) {
-      const applied = Math.min(amount, row.purchases - row.paid)
+    // Unlinked legacy payments reduce their own month first, then older months.
+    // Explicit links never spill into another bill, even if their purchases were removed.
+    const matching = months.get(item.sourceId || month)
+    const candidates = item.sourceId
+      ? [matching]
+      : [matching, ...[...months.values()].filter((row) => row.month !== month)]
+    let amount = item.amount
+    for (const row of candidates) {
+      if (!row || row.remaining <= 0) continue
+      const applied = Math.min(amount, row.remaining)
       row.paid += applied
+      row.remaining -= applied
       amount -= applied
       if (amount <= 0) break
     }
+    if (amount > 0) unapplied.push({ payment: item, amount })
   }
 
-  for (const row of rows) row.remaining = row.purchases - row.paid
-  return rows
+  return { months: [...months.values()], unapplied }
+}
+
+function priority(transaction: CreditLedgerTransaction) {
+  if (transaction.sourceType !== 'credit-payment') return 0
+  return transaction.sourceId ? 1 : 2
+}
+
+export function getCreditMonths(transactions: CreditLedgerTransaction[]): CreditMonth[] {
+  return getCreditLedger(transactions).months
 }

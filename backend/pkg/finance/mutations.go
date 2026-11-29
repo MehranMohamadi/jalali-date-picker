@@ -220,6 +220,20 @@ func MutateSnapshot(data json.RawMessage, kind string, budgets []Budget, categor
 					}
 				}
 			}
+			if source == "manual" && field[string](item, "sourceId") != "" {
+				for _, key := range []string{"type", "amount", "date", "paymentMethod"} {
+					if _, exists := patch[key]; exists {
+						return nil, errors.New("edit linked debt payments in Budgetyar to update the debt ledger")
+					}
+				}
+			}
+			if source == "recurring" {
+				for _, key := range []string{"type", "date"} {
+					if _, exists := patch[key]; exists {
+						return nil, errors.New("edit recurring transaction type and date in Budgetyar to preserve the schedule")
+					}
+				}
+			}
 			if source == "installment" {
 				if _, exists := patch["type"]; exists {
 					return nil, errors.New("change installment payment type in Budgetyar to update the installment ledger")

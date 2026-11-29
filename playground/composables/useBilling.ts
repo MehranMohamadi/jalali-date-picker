@@ -11,8 +11,10 @@ let billingRevision = 0
 let billingUserId = ''
 
 export function useBilling() {
+  const proEnabled = useRuntimeConfig().public.releaseFeatures.pro
   const auth = useAuth()
   async function refreshBilling() {
+    if (!proEnabled) return
     const revision = ++billingRevision
     const userId = auth.currentUser.value?.id ?? ''
     if (billingUserId !== userId) { billing.value = null; billingUserId = userId }
@@ -37,7 +39,7 @@ export function useBilling() {
   }
 
   async function testPayment(action: 'start-test' | 'resolve-test', paymentId?: string, outcome?: 'paid' | 'failed' | 'cancelled') {
-    if (billingBusy.value) return false
+    if (!proEnabled || billingBusy.value) return false
     billingBusy.value = true
     billingError.value = ''
     try {
