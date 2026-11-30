@@ -86,8 +86,12 @@ func (s *Store) SaveSnapshot(ctx context.Context, userID string, expectedVersion
 		VALUES ($1, $2, $3, NOW())
 		ON CONFLICT (user_id) DO UPDATE
 		SET version = EXCLUDED.version, data = EXCLUDED.data, updated_at = NOW()
+		WHERE budgetyar_snapshots.version = $4
 		RETURNING version, updated_at, data
-	`, userID, nextVersion, data).Scan(&snapshot.Version, &snapshot.UpdatedAt, &snapshot.Data)
+	`, userID, nextVersion, data, expectedVersion).Scan(&snapshot.Version, &snapshot.UpdatedAt, &snapshot.Data)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Snapshot{}, ErrVersionConflict
+	}
 	if err != nil {
 		return Snapshot{}, err
 	}

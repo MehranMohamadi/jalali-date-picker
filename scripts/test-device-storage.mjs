@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { extname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
+import { testFreeBeta } from './test-beta-browser.mjs'
 
 const root = fileURLToPath(new URL('../playground/.output/public/', import.meta.url))
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2', '.png': 'image/png' }
@@ -158,6 +159,8 @@ try {
   await stale.locator('.device-storage-warning').waitFor({ state: 'detached' })
   await waitTransactions(stale, modified.transactions)
   console.log('PASS: a stale tab blocks editing until the latest snapshot is reloaded')
+
+  await testFreeBeta(browser, origin)
 } finally {
   for (const context of contexts) await context.close()
   await browser?.close()

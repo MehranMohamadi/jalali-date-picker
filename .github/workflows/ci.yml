@@ -26,16 +26,33 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
       - run: npm test
       - run: npm run build
       - run: npm run build:app
       - run: npx playwright install --with-deps chromium
-      - run: npm run test:storage:browser
+      - name: Browser acceptance for storage and free beta
+        run: npm run test:storage:browser
+      - name: Browser acceptance for cloud sessions and conflicts
+        run: npm run test:cloud:browser
 
   backend:
     name: Backend tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: budgetyar_test
+          POSTGRES_PASSWORD: budgetyar-ci-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d budgetyar_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     defaults:
       run:
         working-directory: backend
@@ -43,8 +60,23 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
-      - run: go test ./...
+      - name: Scan release changes for secrets
+        run: |
+          GOBIN="$RUNNER_TEMP/gitleaks-bin" go install github.com/zricethezav/gitleaks/v8@v8.24.3
+          "$RUNNER_TEMP/gitleaks-bin/gitleaks" git --redact=100 --no-banner \
+            --log-opts="656a418b380640732c9a285adbabe9fd11fc7b74..HEAD" "$GITHUB_WORKSPACE"
+      - name: Apply migrations in the test database
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          for migration in migrations/[0-9]*.sql; do
+            docker exec -i "$POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d budgetyar_test < "$migration"
+          done
+      - run: go test -count=1 ./...
+        env:
+          BUDGETYAR_TEST_DATABASE_URL: postgres://postgres:budgetyar-ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/budgetyar_test?sslmode=disable

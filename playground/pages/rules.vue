@@ -6,6 +6,8 @@ const {
   editingCategorizationRuleId,
   categorizationRules,
   activeCategorizationRules,
+  suggestedCategorizationRules,
+  acceptSuggestedCategorizationRule,
   categories,
   ruleMinAmountInWords,
   ruleMaxAmountInWords,
@@ -57,6 +59,15 @@ function matchTypeLabel(value: string) {
       <span><small>پیش‌فرض</small><strong>{{ defaultRuleCount }}</strong></span>
       <span><small>اولویت بعدی</small><strong>{{ categorizationRuleForm.priority }}</strong></span>
     </div>
+
+    <section v-if="suggestedCategorizationRules.length" class="glass-panel notification-panel">
+      <h3>‏پیشنهاد از اصلاح‌های قبلی</h3>
+      <article v-for="entry in suggestedCategorizationRules" :key="entry.title" class="notification-suggestion">
+        <div><strong>{{ entry.title }} ← {{ getCategory(entry.categoryId).label }}</strong>
+          <small>‏{{ entry.count.toLocaleString('fa-IR') }} بار اصلاح به این دسته</small></div>
+        <button type="button" class="soft-button" @click="acceptSuggestedCategorizationRule(entry)">‏ساخت قانون</button>
+      </article>
+    </section>
 
     <AppPageEditor ref="pageEditor" label="‏افزودن قانون" :editing="!!editingCategorizationRuleId" editing-label="‏ویرایش قانون">
     <form class="installment-form planning-form" @submit.prevent="addCategorizationRule">

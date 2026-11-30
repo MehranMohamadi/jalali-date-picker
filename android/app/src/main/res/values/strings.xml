@@ -4,4 +4,10 @@
     <string name="title_activity_main">جیب‌طلا</string>
     <string name="package_name">ir.budgetyar.app</string>
     <string name="custom_url_scheme">ir.budgetyar.app</string>
+    <string name="privacy_lock_title">برنامه قفل است</string>
+    <string name="privacy_lock_instruction">برای ادامه با اثر انگشت یا رمز گوشی احراز هویت کنید.</string>
+    <string name="privacy_lock_unlock">باز کردن قفل</string>
+    <string name="privacy_lock_prompt">ورود به جیب‌طلا</string>
+    <string name="privacy_lock_setup">اثر انگشت یا رمز صفحهٔ قفل گوشی را فعال کنید.</string>
+    <string name="privacy_lock_retry">برای باز کردن قفل دوباره تلاش کنید.</string>
 </resources>

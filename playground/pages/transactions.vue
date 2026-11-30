@@ -96,6 +96,11 @@ watch([filteredTransactions, isMobileViewport], () => {
 
 <template>
   <section class="transactions-page" aria-label="‏تراکنش‌ها" data-section="تراکنش‌ها">
+    <div class="settings-actions">
+      <NuxtLink class="soft-button" to="/receipt-scan">‏اسکن رسید یا فاکتور</NuxtLink>
+      <NuxtLink class="soft-button" to="/statement-import">‏ورود گردش حساب CSV</NuxtLink>
+      <NuxtLink class="soft-button" to="/change-history">‏تاریخچهٔ تغییرات</NuxtLink>
+    </div>
     <label class="transaction-search transaction-filter-field">
       <span>‏جستجو</span>
       <input v-model="query" type="search" placeholder="‏عنوان، توضیح یا برچسب..." />

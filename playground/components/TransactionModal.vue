@@ -136,6 +136,8 @@ function applySuggestedCategory() {
         </label>
         <small v-if="formAmountInWords" class="amount-in-words">{{ privateText(formAmountInWords) }}</small>
 
+        <VoiceExpenseDraft v-if="formType === 'expense' && editingId === null && !amountsHidden" />
+
         <div class="transaction-fields">
           <label class="transaction-field">
             <span>‏عنوان</span>

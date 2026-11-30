@@ -3,7 +3,9 @@ import { getNextUnpaidInstallmentIndex } from '../../src/utils/installmentLedger
 
 interface BudgetyarInboxPlugin {
   addListener(event: 'inboxChanged', listener: () => void): Promise<PluginListenerHandle>
-  getInbox(): Promise<{ text: string; shareId: number; openReminders: boolean }>
+  getInbox(): Promise<{ text: string; shareId: number; openReminders: boolean; hasImage?: boolean; quickExpense?: boolean }>
+  readSharedImage(options: { shareId: number }): Promise<{ mime: string; data: string }>
+  updateWidget(options: { enabled: boolean; visible: boolean; spent: string; remaining: string }): Promise<void>
   acknowledgeShare(options: { shareId: number }): Promise<void>
   reminderStatus(): Promise<{ enabled: boolean }>
   enableReminders(): Promise<{ enabled: boolean }>
@@ -14,6 +16,10 @@ const inbox = registerPlugin<BudgetyarInboxPlugin>('BudgetyarInbox')
 const remindersSetting = 'budgetyar-payment-reminders-enabled'
 const snoozeSetting = 'budgetyar-payment-reminders-snoozed'
 const nativeAvailable = ref(false)
+const widgetAvailable = ref(false)
+const widgetEnabled = ref(false)
+const widgetError = ref('')
+const widgetSetting = 'budgetyar-widget-enabled'
 const nativeEnabled = ref(false)
 const nativeError = ref('')
 const clock = ref(0)
@@ -22,6 +28,8 @@ const savedSnoozes = ref<Record<string, number>>({})
 export function usePaymentReminders() {
   const budgetyar = useBudgetyar()
   const router = useRouter()
+  const sharedImage = useSharedReceiptImage()
+  const { amountsHidden, lockEnabled } = usePrivacy()
   const { currentUser } = useAuth()
   const scope = computed(() => currentUser.value?.id ?? 'device')
 
@@ -123,6 +131,31 @@ export function usePaymentReminders() {
     }
   }
 
+  async function syncWidget() {
+    const visible = widgetEnabled.value && !amountsHidden.value && !lockEnabled.value && !budgetyar.deviceReadBlocked.value
+    try {
+      await inbox.updateWidget({
+        enabled: widgetEnabled.value,
+        visible,
+        spent: visible ? budgetyar.formatMoney(budgetyar.todayExpense.value) : '',
+        remaining: visible ? (budgetyar.totalBudget.value > 0
+          ? budgetyar.formatMoney(budgetyar.totalBudget.value - budgetyar.totalExpense.value) : '‏بودجه تعیین نشده') : '',
+      })
+      widgetAvailable.value = true
+      widgetError.value = ''
+    } catch {
+      if (widgetAvailable.value) widgetError.value = '‏به‌روزرسانی ویجت انجام نشد.'
+    }
+  }
+
+  async function setWidgetEnabled(enabled: boolean) {
+    try {
+      localStorage.setItem(widgetSetting, enabled ? 'yes' : 'no')
+      widgetEnabled.value = enabled
+      await syncWidget()
+    } catch { widgetError.value = '‏تنظیم ویجت ذخیره نشد.' }
+  }
+
   function start() {
     let listener: PluginListenerHandle | undefined
     let timer: ReturnType<typeof setInterval> | undefined
@@ -130,6 +163,7 @@ export function usePaymentReminders() {
     let reading = false
     let readAgain = false
     let acceptedShare = 0
+    let quickExpense = false
 
     async function readInbox() {
       if (!nativeAvailable.value || disposed) return
@@ -139,6 +173,30 @@ export function usePaymentReminders() {
         const result = await inbox.getInbox()
         if (disposed) return
         if (result.openReminders) void router.push('/notifications')
+        quickExpense ||= Boolean(result.quickExpense)
+        const canOpenDraft = !budgetyar.isModalOpen.value && !budgetyar.deviceReadBlocked.value && !budgetyar.confirmDialog.isOpen.value
+        if (quickExpense && canOpenDraft && !result.hasImage && !result.text) {
+          quickExpense = false
+          budgetyar.isMobileMenuOpen.value = false
+          budgetyar.openModal('expense')
+        }
+        if (result.hasImage && canOpenDraft && result.shareId !== acceptedShare) {
+          const shareId = result.shareId
+          try {
+            const file = await inbox.readSharedImage({ shareId })
+            if (disposed) return
+            const target = await router.push('/receipt-scan')
+            if (target && router.currentRoute.value.path !== '/receipt-scan') return
+            const decoded = atob(file.data)
+            const bytes = new Uint8Array(decoded.length)
+            for (let index = 0; index < decoded.length; index += 1) bytes[index] = decoded.charCodeAt(index)
+            sharedImage.value = new Blob([bytes], { type: file.mime })
+          } catch {
+            budgetyar.pushToast('‏تصویر اشتراک‌گذاری‌شده قابل خواندن نیست. فرمت JPEG، PNG یا WebP تا ۵ مگابایت را انتخاب کنید.')
+          }
+          acceptedShare = shareId
+          await inbox.acknowledgeShare({ shareId })
+        }
         if (result.text && result.shareId !== acceptedShare && budgetyar.openSharedReceipt(result.text)) {
           acceptedShare = result.shareId
           await inbox.acknowledgeShare({ shareId: result.shareId })
@@ -162,6 +220,8 @@ export function usePaymentReminders() {
     if (import.meta.client) {
       watch([budgetyar.isModalOpen, budgetyar.deviceReadBlocked, budgetyar.confirmDialog.isOpen], () => { void readInbox() })
       watch(() => JSON.stringify(schedule.value), () => { void syncSchedule() })
+      watch([amountsHidden, lockEnabled, budgetyar.deviceReadBlocked, budgetyar.todayKey, budgetyar.todayExpense,
+        budgetyar.totalBudget, budgetyar.totalExpense], () => { if (widgetAvailable.value) void syncWidget() })
     }
     onMounted(async () => {
       refresh()
@@ -178,6 +238,8 @@ export function usePaymentReminders() {
         const status = await inbox.reminderStatus()
         if (disposed) return
         nativeAvailable.value = true
+        widgetEnabled.value = localStorage.getItem(widgetSetting) === 'yes'
+        void syncWidget()
         nativeEnabled.value = status.enabled && localStorage.getItem(remindersSetting) === 'yes'
         listener = await inbox.addListener('inboxChanged', readInbox)
         if (disposed) { await listener.remove(); return }
@@ -193,5 +255,5 @@ export function usePaymentReminders() {
     })
   }
 
-  return { due, act, snooze, nativeAvailable, nativeEnabled, nativeError, setNativeReminders, start }
+  return { due, act, snooze, nativeAvailable, nativeEnabled, nativeError, setNativeReminders, widgetAvailable, widgetEnabled, widgetError, setWidgetEnabled, start }
 }

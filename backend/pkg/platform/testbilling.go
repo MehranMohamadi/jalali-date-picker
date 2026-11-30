@@ -20,10 +20,12 @@ func (s *Store) StartTestPayment(ctx context.Context, userID string, config Test
 	var id string
 	if err = tx.QueryRow(ctx, `SELECT id FROM budgetyar_users WHERE id = $1 FOR UPDATE`, userID).Scan(&id); err != nil { return "", err }
 	var status string
-	var expires *time.Time
-	err = tx.QueryRow(ctx, `SELECT status, expires_at FROM budgetyar_subscriptions WHERE user_id = $1`, userID).Scan(&status, &expires)
+	var subscription Subscription
+	err = tx.QueryRow(ctx, `SELECT status, started_at, expires_at FROM budgetyar_subscriptions WHERE user_id = $1`, userID).
+		Scan(&status, &subscription.StartedAt, &subscription.ExpiresAt)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) { return "", err }
-	if (status == string(SubscriptionActive) || status == string(SubscriptionCancelled)) && (expires == nil || expires.After(time.Now())) { return "", ErrPaymentConflict }
+	subscription.Status = SubscriptionStatus(status)
+	if EffectivePlan(&subscription, time.Now()) == Pro { return "", ErrPaymentConflict }
 	var pendingID string
 	err = tx.QueryRow(ctx, `SELECT id FROM budgetyar_payments WHERE user_id = $1 AND status = 'pending'`, userID).Scan(&pendingID)
 	if err == nil { return pendingID, tx.Commit(ctx) }

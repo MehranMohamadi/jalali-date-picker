@@ -3,10 +3,14 @@ import { ArrowLeft, CalendarDays, ChevronDown, Wallet, ReceiptText } from 'lucid
 const { privateText } = usePrivacy()
 
 const {
-  widgets, today, dashboardCards, latestExpenses, totalBudget, totalExpense, balanceAfterCreditPayment, cashBeforeCreditPayment, cashExpense, creditExpense, overdueCreditExpense,
+  transactions, installments, widgets, today, dashboardCards, latestExpenses, totalBudget, totalExpense, balanceAfterCreditPayment, cashBeforeCreditPayment, cashExpense, creditExpense, overdueCreditExpense,
   upcomingExpenseItems, cashflowRiskLevel, visibleCategoryTotals,
   getCategory, formatMoney, formatCompact, toPersianNumber, openModal,
 } = useBudgetyar()
+
+const ready = ref(false)
+onMounted(() => { ready.value = true })
+const showStart = computed(() => ready.value && transactions.value.length === 0 && installments.value.length === 0 && totalBudget.value === 0)
 
 const dailyWidgets = computed(() => widgets.value.slice(1, 4))
 const primaryCards = computed(() => dashboardCards.value.slice(0, 2))
@@ -25,6 +29,16 @@ function categoryShare(spent: number) {
       <h1>‏نمای امروز</h1>
       <span><CalendarDays :size="15" aria-hidden="true" />{{ today }}</span>
     </header>
+
+    <section v-if="showStart" class="glass-panel daily-start" aria-labelledby="daily-start-title">
+      <h2 id="daily-start-title">‏شروع با جیب‌طلا</h2>
+      <p>‏بدون ساخت حساب شروع کنید. مبلغ‌ها به تومان و تاریخ‌ها شمسی‌اند.</p>
+      <div class="settings-actions">
+        <button class="primary-button" type="button" @click="openModal('expense')">‏ثبت اولین هزینه</button>
+        <NuxtLink to="/budgets" class="soft-button">‏تعیین بودجه</NuxtLink>
+        <NuxtLink to="/settings#device-backup" class="soft-button">‏بازیابی پشتیبان</NuxtLink>
+      </div>
+    </section>
 
     <section class="daily-strip glass-panel" aria-label="‏خلاصهٔ امروز">
       <div v-for="widget in dailyWidgets" :key="widget.label">
@@ -63,7 +77,7 @@ function categoryShare(spent: number) {
       <small v-if="overdueCreditExpense > 0">‏ماندهٔ ماه‌های قبل {{ formatMoney(overdueCreditExpense) }}</small>
     </NuxtLink>
 
-    <section class="daily-actions" aria-label="‏بودجه و پرداخت بعدی">
+    <section v-if="!showStart" class="daily-actions" aria-label="‏بودجه و پرداخت بعدی">
       <NuxtLink to="/budgets" class="daily-action glass-panel" :class="{ 'daily-warning': totalBudget > 0 && remainingBudget < 0 }">
         <div class="daily-action-head"><span>‏بودجهٔ این ماه</span><ArrowLeft :size="16" aria-hidden="true" /></div>
         <strong v-if="totalBudget > 0">{{ formatCompact(Math.abs(remainingBudget)) }} <small>{{ remainingBudget < 0 ? '‏بیش از بودجه' : '‏باقی‌مانده' }}</small></strong>
@@ -96,7 +110,7 @@ function categoryShare(spent: number) {
             <b :title="formatMoney(expense.amount)">{{ formatCompact(expense.amount) }}</b>
           </div>
         </div>
-        <div v-else class="daily-empty"><p>‏اولین خرجت را ثبت کن تا اینجا ببینی.</p><button class="soft-button" type="button" @click="openModal('expense')">‏ثبت هزینه</button></div>
+        <div v-else class="daily-empty"><p>‏اولین خرجت را ثبت کن تا اینجا ببینی.</p><button v-if="!showStart" class="soft-button" type="button" @click="openModal('expense')">‏ثبت هزینه</button></div>
       </section>
 
       <section class="daily-panel glass-panel">
@@ -114,6 +128,11 @@ function categoryShare(spent: number) {
 </template>
 
 <style scoped>
+.daily-start { display: grid; gap: 8px; padding: 14px; }
+.daily-start h2, .daily-start p { margin: 0; }
+.daily-start h2 { font-size: 1rem; }
+.daily-start p { color: var(--muted); font-size: .83rem; }
+.daily-start .settings-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .daily-dashboard { align-content: start; display: grid; gap: 10px; min-width: 0; }
 .daily-heading, .daily-heading > span, .daily-metric-line, .daily-metric-line > span, .daily-action-head, .daily-panel-head, .daily-panel-head a { align-items: center; display: flex; gap: 8px; }
 .daily-heading, .daily-metric-line, .daily-action-head, .daily-panel-head { justify-content: space-between; }

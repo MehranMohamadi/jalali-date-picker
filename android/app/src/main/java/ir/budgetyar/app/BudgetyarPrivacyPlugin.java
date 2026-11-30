@@ -2,23 +2,19 @@ package ir.budgetyar.app;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.content.res.ColorStateList;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
-import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
-import android.widget.ImageView;
-import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.biometric.BiometricManager;
 import androidx.biometric.BiometricPrompt;
 import androidx.core.content.ContextCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -29,7 +25,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 @CapacitorPlugin(name = "BudgetyarPrivacy")
 public class BudgetyarPrivacyPlugin extends Plugin {
     private SharedPreferences preferences;
-    private LinearLayout cover;
+    private View cover;
     private TextView message;
     private Button unlock;
     private BiometricPrompt prompt;
@@ -37,6 +33,8 @@ public class BudgetyarPrivacyPlugin extends Plugin {
     private boolean locked;
     private boolean authenticating;
     private boolean foreground;
+    private boolean lightStatusBars;
+    private boolean lightNavigationBars;
     private Runnable authenticatedOnResume;
 
     @Override
@@ -89,73 +87,26 @@ public class BudgetyarPrivacyPlugin extends Plugin {
     }
 
     private void createCover() {
-        cover = new LinearLayout(getActivity());
-        cover.setOrientation(LinearLayout.VERTICAL);
-        cover.setGravity(Gravity.CENTER);
-        cover.setPadding(dp(24), dp(24), dp(24), dp(24));
-        cover.setBackgroundColor(0xFF111113);
-        cover.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-        cover.setClickable(true);
-        cover.setFocusableInTouchMode(true);
+        cover = getActivity().getLayoutInflater().inflate(R.layout.budgetyar_lock_screen, null);
+        View content = cover.findViewById(R.id.lock_content);
+        cover.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int width = Math.min(dp(380), Math.max(1, right - left - dp(48)
+                - view.getPaddingLeft() - view.getPaddingRight()));
+            ViewGroup.LayoutParams layout = content.getLayoutParams();
+            if (layout.width != width) {
+                layout.width = width;
+                content.setLayoutParams(layout);
+            }
+        });
 
-        LinearLayout panel = new LinearLayout(getActivity());
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setGravity(Gravity.CENTER);
-        panel.setPadding(dp(24), dp(24), dp(24), dp(24));
-        GradientDrawable surface = roundedBackground(0xFF1B1B20, 24);
-        surface.setStroke(dp(1), 0xFF34343C);
-        panel.setBackground(surface);
-        int availableWidth = getActivity().getResources().getDisplayMetrics().widthPixels - dp(48);
-        cover.addView(panel, new LinearLayout.LayoutParams(
-            Math.min(dp(340), availableWidth), ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        ImageView icon = new ImageView(getActivity());
-        icon.setImageResource(android.R.drawable.ic_lock_idle_lock);
-        icon.setImageTintList(ColorStateList.valueOf(0xFFE0DCFF));
-        icon.setBackground(roundedBackground(0xFF333044, 18));
-        icon.setPadding(dp(15), dp(15), dp(15), dp(15));
-        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        panel.addView(icon, new LinearLayout.LayoutParams(dp(56), dp(56)));
-
-        TextView title = new TextView(getActivity());
-        title.setText("‏ورود به بودجه‌یار");
-        title.setTextColor(0xFFF6F5FA);
-        title.setTextSize(20);
-        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        title.setGravity(Gravity.CENTER);
-        if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
-        LinearLayout.LayoutParams titleLayout = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        titleLayout.topMargin = dp(14);
-        panel.addView(title, titleLayout);
-
-        unlock = new Button(getActivity());
-        unlock.setText("‏بازکردن قفل");
-        unlock.setTextColor(0xFF211A37);
-        unlock.setTextSize(15);
-        unlock.setAllCaps(false);
+        if (Build.VERSION.SDK_INT >= 28) {
+            cover.setAccessibilityPaneTitle(getContext().getString(R.string.privacy_lock_title));
+            cover.findViewById(R.id.lock_title).setAccessibilityHeading(true);
+        }
+        message = cover.findViewById(R.id.lock_message);
+        unlock = cover.findViewById(R.id.lock_unlock);
         unlock.setBackgroundTintList(null);
-        GradientDrawable action = roundedBackground(0xFFD4C8FF, 14);
-        unlock.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33211A37), action, null));
-        unlock.setMinHeight(dp(48));
-        unlock.setMinimumHeight(dp(48));
         unlock.setOnClickListener(view -> authenticate(null, null));
-        LinearLayout.LayoutParams buttonLayout = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        buttonLayout.topMargin = dp(20);
-        panel.addView(unlock, buttonLayout);
-
-        message = new TextView(getActivity());
-        message.setTextColor(0xFFC9C5D2);
-        message.setTextSize(13);
-        message.setGravity(Gravity.CENTER);
-        message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        message.setVisibility(View.GONE);
-        LinearLayout.LayoutParams messageLayout = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        messageLayout.topMargin = dp(12);
-        panel.addView(message, messageLayout);
-
         cover.setVisibility(View.GONE);
         getActivity().addContentView(cover, new ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -165,14 +116,7 @@ public class BudgetyarPrivacyPlugin extends Plugin {
         return Math.round(value * getActivity().getResources().getDisplayMetrics().density);
     }
 
-    private GradientDrawable roundedBackground(int color, int radius) {
-        GradientDrawable background = new GradientDrawable();
-        background.setColor(color);
-        background.setCornerRadius(dp(radius));
-        return background;
-    }
-
-    private void showMessage(String text) {
+    private void showMessage(int text) {
         message.setText(text);
         message.setVisibility(View.VISIBLE);
     }
@@ -184,6 +128,13 @@ public class BudgetyarPrivacyPlugin extends Plugin {
 
     private void lock() {
         if (!enabled) return;
+        WindowInsetsControllerCompat bars = getSystemBars();
+        if (!locked) {
+            lightStatusBars = bars.isAppearanceLightStatusBars();
+            lightNavigationBars = bars.isAppearanceLightNavigationBars();
+        }
+        bars.setAppearanceLightStatusBars(false);
+        bars.setAppearanceLightNavigationBars(false);
         locked = true;
         getBridge().getWebView().setVisibility(View.INVISIBLE);
         getBridge().getWebView().setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
@@ -193,7 +144,17 @@ public class BudgetyarPrivacyPlugin extends Plugin {
         message.setVisibility(View.GONE);
     }
 
+    private WindowInsetsControllerCompat getSystemBars() {
+        Window window = getActivity().getWindow();
+        return WindowCompat.getInsetsController(window, window.getDecorView());
+    }
+
     private void reveal() {
+        if (locked) {
+            WindowInsetsControllerCompat bars = getSystemBars();
+            bars.setAppearanceLightStatusBars(lightStatusBars);
+            bars.setAppearanceLightNavigationBars(lightNavigationBars);
+        }
         locked = false;
         cover.setVisibility(View.GONE);
         getBridge().getWebView().setVisibility(View.VISIBLE);
@@ -207,7 +168,7 @@ public class BudgetyarPrivacyPlugin extends Plugin {
             return;
         }
         if (!available()) {
-            showMessage("‏اثر انگشت یا رمز گوشی را فعال کن.");
+            showMessage(R.string.privacy_lock_setup);
             if (call != null) call.reject("Set up device authentication first");
             return;
         }
@@ -231,12 +192,12 @@ public class BudgetyarPrivacyPlugin extends Plugin {
                     authenticatedOnResume = null;
                     authenticating = false;
                     unlock.setEnabled(true);
-                    if (call == null) showMessage("‏دوباره تلاش کن.");
+                    if (call == null) showMessage(R.string.privacy_lock_retry);
                     if (call != null) call.reject("Authentication cancelled or unavailable");
                 }
             });
         BiometricPrompt.PromptInfo info = new BiometricPrompt.PromptInfo.Builder()
-            .setTitle(requested == null ? "‏ورود به بودجه‌یار"
+            .setTitle(requested == null ? getContext().getString(R.string.privacy_lock_prompt)
                 : requested ? "‏فعال‌کردن قفل" : "‏غیرفعال‌کردن قفل")
             .setAllowedAuthenticators(authenticators())
             .build();
@@ -246,7 +207,7 @@ public class BudgetyarPrivacyPlugin extends Plugin {
             authenticating = false;
             unlock.setEnabled(true);
             if (call != null) call.reject("Authentication unavailable");
-            else showMessage("‏دوباره تلاش کن.");
+            else showMessage(R.string.privacy_lock_retry);
         }
     }
 
@@ -260,6 +221,7 @@ public class BudgetyarPrivacyPlugin extends Plugin {
                 return;
             }
             enabled = requested;
+            BudgetyarWidgetProvider.refreshAll(getContext());
             updateSecureWindow();
         }
         reveal();

@@ -16,7 +16,7 @@ export const deviceFields = {
 type DeviceStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 const allowedKeys = new Set<string>([...Object.values(deviceFields), DEVICE_SCHEMA_KEY,
   'budgetyar-theme-v1', 'budgetyar-cloud-settings-v1'])
-const allowed = (key: string) => allowedKeys.has(key) || key.startsWith('budgetyar-account-local-v1:') || key.startsWith('budgetyar-backup-recovery-v1:')
+const allowed = (key: string) => allowedKeys.has(key) || key.startsWith('budgetyar-account-local-v1:') || key.startsWith('budgetyar-backup-recovery-v1:') || key.startsWith('budgetyar-local-history-v1:')
 
 /** An undo journal stays durable until every member of the batch is written. */
 export function recoverDeviceWrite(storage: DeviceStorage) {

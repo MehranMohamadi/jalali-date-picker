@@ -1,3 +1,5 @@
+import { fileURLToPath } from 'node:url'
+
 const releaseFeatures = {
   aiAdvice: process.env.BUDGETYAR_ENABLE_AI_ADVICE === '1',
   pro: process.env.BUDGETYAR_ENABLE_PRO === '1',
@@ -13,7 +15,13 @@ export default defineNuxtConfig({
       marketRatesKey: releaseFeatures.marketRates ? (process.env.NUXT_PUBLIC_BRS_API_KEY || process.env.BRS_API_KEY || '') : '',
     },
   },
-  nitro: { prerender: { routes: ['/pro'] } },
+  nitro: {
+    prerender: { routes: ['/pro'] },
+    publicAssets: [{
+      baseURL: '/ocr',
+      dir: fileURLToPath(new URL('../node_modules/@tesseract.js-data/fas/4.0.0_best_int', import.meta.url)),
+    }],
+  },
   compatibilityDate: '2026-06-28',
   experimental: {
     appManifest: false,

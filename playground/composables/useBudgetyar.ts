@@ -13,6 +13,7 @@ import { requestCloudApi } from './cloudApi'
 import { useConfirm } from './useConfirm'
 import { restoreSubscriptions, type Subscription } from '../../src/utils/subscriptions'
 import { addJalaliDays, getJalaliMonthLength, parseJalaliInput, toGregorian, toJalali } from '../../src/utils/jalali'
+import { statementEntryKey, type StatementEntry } from '../../src/utils/statementCsv'
 import { draftSharedReceipt } from '../../src/utils/sharedReceipt'
 import { getBankSuggestionAmount } from '../../src/utils/bankNotification'
 import { applyCreditAdjustments, getCreditLedger } from '../../src/utils/creditLedger'
@@ -114,6 +115,7 @@ export interface Transaction {
   autoCategorized?: boolean
   categorizationRuleId?: string
   merchantName?: string
+  categoryCorrection?: boolean
 }
 
 export interface BudgetGoal {
@@ -333,22 +335,7 @@ const transactions = ref<Transaction[]>([
 
 ])
 
-const budgets = ref<BudgetGoal[]>([
-  { category: 'food', budget: 8000000 },
-  { category: 'transport', budget: 3000000 },
-  { category: 'rent', budget: 24000000 },
-  { category: 'shopping', budget: 5000000 },
-  { category: 'bills', budget: 1200000 },
-  { category: 'fun', budget: 2500000 },
-  { category: 'sport', budget: 1800000 },
-  { category: 'clothes', budget: 3000000 },
-  { category: 'health', budget: 1500000 },
-  { category: 'education', budget: 3500000 },
-  { category: 'travel', budget: 6000000 },
-  { category: 'pets', budget: 1000000 },
-  { category: 'gift', budget: 2000000 },
-  { category: 'other', budget: 1500000 },
-])
+const budgets = ref<BudgetGoal[]>(defaultCategories.map(({ key }) => ({ category: key, budget: 0 })))
 
 const activeSection = ref('داشبورد')
 const isMobileMenuOpen = ref(false)
@@ -457,6 +444,7 @@ const cloudSyncStatus = ref<'idle' | 'working' | 'success' | 'error'>('idle')
 const cloudSyncMessage = ref('')
 const storageMode = ref<StorageMode>('local')
 const cloudDirty = ref(false)
+const cloudConflict = ref(false)
 let cloudReadyForAutoSync = false
 let cloudAutoSyncTimer: ReturnType<typeof setTimeout> | null = null
 let cloudLastSnapshotJson = ''
@@ -1813,6 +1801,35 @@ function updateCreditLimit(event: Event) {
   input.value = formatMoneyInput(amount)
 }
 
+async function importStatementEntries(entries: Array<StatementEntry & { category?: string }>) {
+  if (deviceReadBlocked.value || deviceLoading || deviceStorageError.value || backupImportBusy.value) return 0
+  const keys = new Set(transactions.value.filter((item) => item.sourceType !== 'credit-payment')
+    .map((item) => statementEntryKey({ ...item, date: normalizeJalaliDate(item.date) })))
+  const ids = new Set(transactions.value.map((item) => item.id))
+  let id = Date.now()
+  const added: Transaction[] = []
+  for (const entry of entries) {
+    const key = statementEntryKey(entry)
+    if (keys.has(key)) continue
+    keys.add(key)
+    while (ids.has(id)) id += 1
+    ids.add(id)
+    const category = categories.value.some((item) => item.key === entry.category) ? entry.category : 'other'
+    added.push({ date: entry.date, title: entry.title, amount: entry.amount, type: entry.type,
+      id, category: entry.type === 'expense' ? category : undefined,
+      paymentMethod: entry.type === 'expense' ? 'cash' : undefined, sourceType: 'manual' })
+  }
+  if (!added.length) return 0
+  try {
+    await commitBackupRecord({ ...JSON.parse(buildBackupJson()), transactions: [...added, ...transactions.value] })
+    scheduleCloudAutoSync()
+    return added.length
+  } catch {
+    pushToast('‏ورود گردش حساب ذخیره نشد.')
+    return 0
+  }
+}
+
 function nextTransactionId() {
   const existingIds = new Set(transactions.value.map((item) => item.id))
   let id = Date.now()
@@ -2019,6 +2036,16 @@ function saveTransaction() {
 
   if (editingId.value) {
     const previous = transactions.value.find((item) => item.id === editingId.value)
+    if (!previous) return
+    const historyBefore = previous.amount !== payload.amount ? localHistorySnapshot() : ''
+    if (payload.type === 'expense' && previous.type === 'expense' && previous.category && previous.category !== payload.category) {
+      payload.categoryCorrection = true
+    } else {
+      payload.categoryCorrection = previous.categoryCorrection
+      payload.autoCategorized = previous.autoCategorized
+      payload.categorizationRuleId = previous.categorizationRuleId
+    }
+    payload.merchantName = previous.merchantName
     if (previous?.bankNotificationId || previous?.sourceType === 'bank-notification') {
       payload.bankNotificationId = previous.bankNotificationId ?? previous.sourceId
       if (previous.sourceType === 'bank-notification') {
@@ -2074,6 +2101,7 @@ function saveTransaction() {
       }
     }
     transactions.value = transactions.value.map((item) => (item.id === editingId.value ? payload : item))
+    if (historyBefore) recordLocalHistory('amount-edit', previous.title, historyBefore)
     pushToast('ویرایش شد ✨', true)
   } else {
     transactions.value = [payload, ...transactions.value]
@@ -2089,6 +2117,7 @@ function removeTransaction(id: number) {
   const accountId = cloudAccountId
   confirmDialog.executeWithConfirm(() => {
     if (deviceReadBlocked.value || accountId !== cloudAccountId || !transactions.value.includes(transaction)) return
+    const historyBefore = localHistorySnapshot()
     const debt = transaction.sourceType === 'manual'
       ? debts.value.find((item) => item.id === transaction.sourceId)
       : undefined
@@ -2108,6 +2137,7 @@ function removeTransaction(id: number) {
         updateRecurringItem(recurring.id, { lastAppliedDate: undefined })
       }
     }
+    recordLocalHistory('delete', transaction.title, historyBefore)
     pushToast('حذف شد 🗑️', true)
   }, {
     title: '‏حذف تراکنش',
@@ -2278,6 +2308,7 @@ function formatSuggestionDate(postTime: number) {
 }
 
 function updateBudget(category: CategoryKey, event: Event) {
+  if (deviceReadBlocked.value || !categories.value.some((item) => item.key === category)) return
   const input = event.target as HTMLInputElement
   const amount = readTomanAmount(input.value)
   if (amount === null) {
@@ -2285,7 +2316,9 @@ function updateBudget(category: CategoryKey, event: Event) {
     pushToast('‏مبلغ بودجه نامعتبر است')
     return
   }
-  budgets.value = budgets.value.map((goal) => (goal.category === category ? { ...goal, budget: amount } : goal))
+  budgets.value = budgets.value.some((goal) => goal.category === category)
+    ? budgets.value.map((goal) => goal.category === category ? { ...goal, budget: amount } : goal)
+    : [...budgets.value, { category, budget: amount }]
   input.value = formatMoneyInput(amount)
   pushToast('بودجه به‌روزرسانی شد ✨', true)
 }
@@ -3653,7 +3686,8 @@ function applyCategorizationRulesToTransaction(transaction: Transaction): Transa
 
   return {
     ...transaction,
-    category: rule.categoryId,
+    ...resolveTransactionCategories(rule.categoryId, getTransactionSubCategories(transaction)),
+    categoryCorrection: undefined,
     autoCategorized: true,
     categorizationRuleId: rule.id,
     merchantName: transaction.merchantName ?? rule.merchantName,
@@ -3671,31 +3705,35 @@ function applyCategorizationRulesToAllTransactions() {
 }
 
 function suggestCategorizationRules() {
-  const groups = new Map<string, { title: string; categoryId: string; count: number }>()
-  transactions.value
-    .filter((transaction) => transaction.type === 'expense' && transaction.category)
-    .forEach((transaction) => {
-      const token = transaction.merchantName || transaction.title.trim().split(/\s+/)[0]
-      if (!token || token.length < 3) return
-      const key = `${token}-${transaction.category}`
-      const current = groups.get(key) ?? { title: token, categoryId: transaction.category ?? 'other', count: 0 }
-      current.count += 1
-      groups.set(key, current)
-    })
-
-  return [...groups.values()]
-    .filter((item) => item.count >= 3 && !categorizationRules.value.some((rule) => rule.pattern === item.title || rule.merchantName === item.title))
-    .slice(0, 5)
+  const groups = new Map<string, { title: string; categories: Map<string, number> }>()
+  for (const transaction of transactions.value) {
+    if (transaction.type !== 'expense' || transaction.sourceType === 'credit-payment' || transaction.sourceType === 'installment'
+      || !transaction.categoryCorrection || !transaction.category || !categories.value.some((category) => category.key === transaction.category)) continue
+    const title = (transaction.merchantName || transaction.title).trim()
+    if (title.length < 3 || title.length > 100) continue
+    const token = title.toLocaleLowerCase()
+    const group = groups.get(token) ?? { title, categories: new Map<string, number>() }
+    group.categories.set(transaction.category, (group.categories.get(transaction.category) ?? 0) + 1)
+    groups.set(token, group)
+  }
+  return [...groups.entries()].flatMap(([token, group]) => {
+    if (group.categories.size !== 1 || categorizationRules.value.some((rule) =>
+      (rule.pattern || rule.merchantName)?.trim().toLocaleLowerCase() === token)) return []
+    const [categoryId, count] = [...group.categories][0]!
+    return count >= 3 ? [{ title: group.title, categoryId, count }] : []
+  }).sort((a, b) => b.count - a.count).slice(0, 5)
 }
 
 function acceptSuggestedCategorizationRule(suggestion: { title: string; categoryId: string }) {
+  if (!suggestCategorizationRules().some((item) => item.title === suggestion.title && item.categoryId === suggestion.categoryId)) return
   categorizationRules.value = [{
-    id: String(Date.now()),
+    id: crypto.randomUUID(),
     title: `قانون ${suggestion.title}`,
     isActive: true,
     matchType: 'contains',
     pattern: suggestion.title,
     categoryId: suggestion.categoryId,
+    transactionType: 'expense',
     priority: 10,
     applyToExisting: false,
     createdAt: todayKey.value,
@@ -3705,7 +3743,12 @@ function acceptSuggestedCategorizationRule(suggestion: { title: string; category
 }
 
 function bulkUpdateTransactionCategory(ids: number[], categoryId: string) {
-  transactions.value = transactions.value.map((transaction) => (ids.includes(transaction.id) ? { ...transaction, category: categoryId } : transaction))
+  if (!categories.value.some((category) => category.key === categoryId)) return
+  const selected = new Set(ids)
+  transactions.value = transactions.value.map((transaction) => selected.has(transaction.id)
+    && transaction.type === 'expense' && transaction.category !== categoryId
+    ? { ...transaction, ...resolveTransactionCategories(categoryId, getTransactionSubCategories(transaction)), categoryCorrection: true,
+      autoCategorized: undefined, categorizationRuleId: undefined } : transaction)
 }
 
 function updateIncomeSettings(patch: Partial<BudgetyarIncomeSettings>) {
@@ -3985,6 +4028,7 @@ async function switchLocalAccount(nextAccountId: string) {
 function persistCloudConfiguration() {
   saveDeviceValue(CLOUD_SETTINGS_STORAGE_KEY, () => JSON.stringify({
     version: cloudSnapshotVersion.value,
+    conflict: cloudConflict.value,
     storageMode: storageMode.value,
     dirty: cloudDirty.value,
     accountId: cloudAccountId,
@@ -3998,6 +4042,7 @@ function restoreCloudConfiguration() {
     cloudSnapshotVersion.value = typeof saved.version === 'number' ? Math.max(0, saved.version) : 0
     storageMode.value = saved.storageMode === 'cloud' ? 'cloud' : 'local'
     cloudDirty.value = saved.dirty === true
+    cloudConflict.value = saved.conflict === true
     cloudAccountId = typeof saved.accountId === 'string' ? saved.accountId : ''
     if ('apiUrl' in saved || 'apiToken' in saved) persistCloudConfiguration()
   } catch {
@@ -4045,8 +4090,12 @@ async function checkCloudSession() {
       await switchLocalAccount(accountId)
       cloudSnapshotVersion.value = 0
       cloudDirty.value = false
+      cloudConflict.value = false
+      cloudSyncStatus.value = 'idle'
+      cloudSyncMessage.value = ''
       cloudLastSnapshotJson = ''
       cloudAccountId = accountId
+      localHistoryRevision.value += 1
       persistCloudConfiguration()
     }
     cloudAuthStatus.value = accountId ? 'authenticated' : 'unauthenticated'
@@ -4098,7 +4147,7 @@ async function testCloudConnection() {
 }
 
 async function syncCloudSnapshot(silent = false, activateCloud = false) {
-  if (deviceReadBlocked.value || deviceLoading || deviceStorageError.value) return false
+  if (deviceReadBlocked.value || deviceLoading || deviceStorageError.value || cloudConflict.value || cloudSyncStatus.value === 'working') return false
   const expectedAccount = cloudAccountId
   cloudSyncStatus.value = 'working'
   cloudSyncMessage.value = 'در حال ارسال داده‌ها…'
@@ -4112,8 +4161,15 @@ async function syncCloudSnapshot(silent = false, activateCloud = false) {
       }),
     })
     const result = await response.json() as { version?: number, error?: string }
-    if (!response.ok) throw new Error(result.error || 'ارسال داده‌ها ناموفق بود')
     if (cloudAccountId !== expectedAccount) return false
+    if (response.status === 409) {
+      cloudConflict.value = true
+      cloudReadyForAutoSync = false
+      if (cloudAutoSyncTimer) clearTimeout(cloudAutoSyncTimer)
+      cloudAutoSyncTimer = null
+      throw new Error('‏نسخهٔ ابری تغییر کرده است. قبل از ادامه، از داده‌های این دستگاه پشتیبان بگیرید.')
+    }
+    if (!response.ok) throw new Error(result.error || 'ارسال داده‌ها ناموفق بود')
     if (activateCloud) storageMode.value = 'cloud'
     cloudReadyForAutoSync = storageMode.value === 'cloud' && cloudAuthStatus.value === 'authenticated'
     cloudDirty.value = buildCloudSnapshotJson() !== snapshotJson
@@ -4124,6 +4180,7 @@ async function syncCloudSnapshot(silent = false, activateCloud = false) {
     if (!silent) pushToast('همگام‌سازی ابری انجام شد ✅')
     return true
   } catch (error) {
+    if (cloudAccountId !== expectedAccount) return false
     cloudDirty.value = true
     persistCloudConfiguration()
     cloudSyncStatus.value = 'error'
@@ -4138,6 +4195,7 @@ async function uploadCloudSnapshot() {
 }
 
 async function migrateLocalDataToCloud() {
+  const expectedAccount = cloudAccountId
   if (cloudSnapshotVersion.value > 0) {
     const ok = await confirmDialog.askConfirm({
       title: '‏جایگزینی داده‌های ابری',
@@ -4148,7 +4206,7 @@ async function migrateLocalDataToCloud() {
     })
     if (!ok) return
   }
-  await syncCloudSnapshot(false, true)
+  if (cloudAccountId === expectedAccount) await syncCloudSnapshot(false, true)
 }
 
 function applyBackupRecord(backup: Record<string, unknown>) {
@@ -4197,6 +4255,7 @@ async function fetchCloudSnapshot(confirmReplace: boolean, silent: boolean) {
     })
     if (!ok) return false
   }
+  if (cloudAccountId !== expectedAccount || cloudSyncStatus.value === 'working') return false
   cloudSyncStatus.value = 'working'
   cloudSyncMessage.value = 'در حال دریافت داده‌ها…'
   try {
@@ -4205,19 +4264,23 @@ async function fetchCloudSnapshot(confirmReplace: boolean, silent: boolean) {
     if (!response.ok) throw new Error(result.error || 'دریافت داده‌ها ناموفق بود')
     if (!isRecord(result.data)) throw new Error('پاسخ بک‌اند معتبر نیست')
     if (cloudAccountId !== expectedAccount || buildCloudSnapshotJson() !== original) throw new Error('‏حساب یا اطلاعات تغییر کرده است؛ دریافت را دوباره انجام دهید.')
+    const historyBefore = localHistorySnapshot()
     localStorage.setItem(backupRecoveryKey(expectedAccount), buildBackupJson())
     await commitBackupRecord(result.data)
     storageMode.value = 'cloud'
     cloudReadyForAutoSync = true
     cloudDirty.value = false
+    cloudConflict.value = false
     cloudLastSnapshotJson = buildCloudSnapshotJson()
     persistCloudVersion(Number(result.version) || 0)
+    recordLocalHistory('cloud-download', '', historyBefore)
     cloudSyncStatus.value = 'success'
     cloudSyncMessage.value = 'داده‌های ابری روی این دستگاه بازیابی شدند'
     if (!silent) pushToast('داده‌های ابری بازیابی شدند ✅')
     return true
   } catch (error) {
-    cloudReadyForAutoSync = storageMode.value === 'cloud' && cloudAuthStatus.value === 'authenticated'
+    if (cloudAccountId !== expectedAccount) return false
+    cloudReadyForAutoSync = !cloudConflict.value && storageMode.value === 'cloud' && cloudAuthStatus.value === 'authenticated'
     cloudSyncStatus.value = 'error'
     cloudSyncMessage.value = error instanceof Error ? error.message : 'دریافت داده‌ها ناموفق بود'
     if (!silent) pushToast(cloudSyncMessage.value)
@@ -4691,6 +4754,104 @@ function validateBackupRecords(backup: Record<string, unknown>) {
   }
 }
 
+type HistoryKind = 'delete' | 'amount-edit' | 'cloud-download'
+interface LocalHistoryEntry {
+  kind: HistoryKind
+  title: string
+  createdAt: string
+  before: string
+  after?: string
+}
+
+const localHistoryRevision = ref(0)
+const MAX_LOCAL_HISTORY_BYTES = 512 * 1024
+
+function localHistoryKey(accountId = cloudAccountId) {
+  return `budgetyar-local-history-v1:${accountId || 'anonymous'}`
+}
+
+function localHistorySnapshot() {
+  if (typeof localStorage === 'undefined' || deviceReadBlocked.value || deviceLoading) return ''
+  const snapshot = JSON.parse(buildBackupJson()) as Record<string, unknown>
+  delete snapshot.exportedAt
+  delete snapshot.summary
+  return JSON.stringify(snapshot)
+}
+
+function readLocalHistory() {
+  try {
+    const raw = localStorage.getItem(localHistoryKey()) ?? '[]'
+    if (raw.length > MAX_LOCAL_HISTORY_BYTES) return []
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((item): item is LocalHistoryEntry => isRecord(item)
+      && (item.kind === 'delete' || item.kind === 'amount-edit' || item.kind === 'cloud-download')
+      && typeof item.title === 'string' && typeof item.createdAt === 'string' && Number.isFinite(Date.parse(item.createdAt)) && typeof item.before === 'string'
+      && (item.after === undefined || typeof item.after === 'string'))
+  } catch { return [] }
+}
+
+function recordLocalHistory(kind: HistoryKind, title: string, before: string) {
+  if (!before) return
+  const after = localHistorySnapshot()
+  if (!after || before === after) return
+  const [previous, ...older] = readLocalHistory()
+  const entries: LocalHistoryEntry[] = [
+    { kind, title: title.slice(0, 200), createdAt: new Date().toISOString(), before, after },
+    ...(previous ? [{ ...previous, after: undefined }, ...older] : []),
+  ].slice(0, 8)
+  // Only the latest operation has an exact comparison point. Older entries are display-only.
+  for (const entry of entries.slice(1)) entry.before = ''
+  let serialized = JSON.stringify(entries)
+  if (new TextEncoder().encode(serialized).byteLength > MAX_LOCAL_HISTORY_BYTES) {
+    entries[0]!.before = ''
+    delete entries[0]!.after
+    serialized = JSON.stringify(entries)
+  }
+  if (persistDeviceSnapshot([[localHistoryKey(), serialized]])) localHistoryRevision.value += 1
+  else persistDeviceSnapshot()
+}
+
+function getLocalHistory() {
+  const snapshot = localHistorySnapshot()
+  return readLocalHistory().map(({ kind, title, createdAt, before, after }, index) => ({
+    kind, title, createdAt, canUndo: !index && Boolean(before && after && snapshot === after),
+  }))
+}
+
+async function undoLocalHistory() {
+  const accountId = cloudAccountId
+  const [entry, ...older] = readLocalHistory()
+  if (backupImportBusy.value || !entry?.before || !entry.after || entry.after !== localHistorySnapshot()) return false
+  const confirmed = await confirmDialog.askConfirm({
+    title: '‏بازگردانی آخرین تغییر',
+    message: '‏وضعیت مالی دستگاه به قبل از این تغییر برگردد؟ همگام‌سازی خودکار خاموش می‌شود تا نسخهٔ ابری بی‌درنگ جایگزین نشود.',
+    confirmText: '‏بازگردانی',
+  })
+  if (!confirmed || backupImportBusy.value || accountId !== cloudAccountId || entry.after !== localHistorySnapshot()
+    || readLocalHistory()[0]?.createdAt !== entry.createdAt) return false
+  backupImportBusy.value = true
+  const syncWasReady = cloudReadyForAutoSync
+  cloudReadyForAutoSync = false
+  if (cloudAutoSyncTimer) clearTimeout(cloudAutoSyncTimer)
+  try {
+    await commitBackupRecord(parseBackupFile(entry.before), [
+      [localHistoryKey(accountId), older.length ? JSON.stringify(older) : null],
+      [CLOUD_SETTINGS_STORAGE_KEY, JSON.stringify({ version: cloudSnapshotVersion.value, storageMode: 'local', dirty: false, accountId })],
+    ])
+    storageMode.value = 'local'
+    cloudDirty.value = false
+    cloudLastSnapshotJson = buildCloudSnapshotJson()
+    localHistoryRevision.value += 1
+    pushToast('‏آخرین تغییر بازگردانده شد.', true)
+    return true
+  } catch {
+    cloudReadyForAutoSync = syncWasReady
+    pushToast('‏بازگردانی ذخیره نشد و دادهٔ فعلی حفظ شد.')
+    return false
+  } finally { backupImportBusy.value = false }
+}
+
 async function exportPreviousBackup() {
   try {
     const raw = localStorage.getItem(backupRecoveryKey(cloudAccountId))
@@ -4719,12 +4880,13 @@ async function deleteDeviceAccountData() {
   if (cloudAutoSyncTimer) clearTimeout(cloudAutoSyncTimer)
   try {
     await commitBackupRecord(emptyAccountSnapshot(), [
-      [localAccountKey(accountId), null], [backupRecoveryKey(accountId), null],
+      [localAccountKey(accountId), null], [backupRecoveryKey(accountId), null], [localHistoryKey(accountId), null],
       [CLOUD_SETTINGS_STORAGE_KEY, JSON.stringify({ version: cloudSnapshotVersion.value, storageMode: 'local', dirty: false, accountId })],
     ])
     storageMode.value = 'local'
     cloudDirty.value = false
     cloudLastSnapshotJson = buildCloudSnapshotJson()
+    localHistoryRevision.value += 1
     pushToast('‏اطلاعات حساب فعلی از این دستگاه حذف شد؛ نسخهٔ ابری تغییر نکرد.')
   } catch { pushToast('‏حذف اطلاعات دستگاه ناموفق بود؛ دادهٔ قبلی حفظ شد.') }
   finally { backupImportBusy.value = false }
@@ -5392,7 +5554,7 @@ export function useBudgetyar() {
     subscriptions, saveSubscription, deleteSubscription,
     activeSection, isMobileMenuOpen, isMobileViewport, navItems, months, years, today, todayKey, currentMonthYear, currentJalaliDate, currentMonthLength,
     categories, transactions, budgets, installments, goals, goalTransactions, recurringItems, debts, categorizationRules, incomeSettings, creditLimit, creditAdjustments, cashFlowMode, themeMode, cashflowForecastPeriod, selectedDebtStrategy, marketRates, marketRatesLoading, marketRatesError,
-    cloudAuthStatus, cloudAuthMessage, cloudSnapshotVersion, cloudSyncStatus, cloudSyncMessage, storageMode, cloudDirty, canLoadDevelopmentData, loadDevelopmentData,
+    cloudAuthStatus, cloudAuthMessage, cloudSnapshotVersion, cloudSyncStatus, cloudSyncMessage, storageMode, cloudDirty, cloudConflict, canLoadDevelopmentData, loadDevelopmentData,
     query, selectedMonth, selectedYear, selectedCategory, selectedType, dateRange, pickerDateRange,
     isModalOpen, formType, form, formAmountInWords, formDatePickerValue, editingId, toasts,
     deviceStorageError, deviceReadBlocked, retryDeviceStorage, loadDeviceData, exportDeviceRecovery, deleteDeviceAccountData,
@@ -5422,14 +5584,14 @@ export function useBudgetyar() {
     formatMoney: privateFormatter(formatMoney), formatCompact: privateFormatter(formatCompact), formatMoneyWords: privateFormatter(formatMoneyWords),
     getTransactionCategories, getTransactionSubCategories, toggleSubCategory, addTag, deleteTag,
     tags, getTag, resetBudgetAmounts,
-    selectSection, openModal, openSharedReceipt, editTransaction, saveTransaction, removeTransaction, refreshBankNotifications, openNotificationAccessSettings, updateSelectedBankPackage, acceptBankSuggestion, getBankSuggestionMatches, dismissBankSuggestion, formatSuggestionDate, updateMoneyInput, updateCreditLimit, recordCreditPayment, ignoreCreditMonth, restoreIgnoredCredit, updateBudget, addCategory, renameCategory, deleteCategory, addInstallmentPlan, editInstallmentPlan, cancelInstallmentEdit, payInstallment, requestInstallmentPayment, undoInstallmentPayment, removeInstallmentPlan,
+    selectSection, openModal, importStatementEntries, openSharedReceipt, editTransaction, saveTransaction, removeTransaction, refreshBankNotifications, openNotificationAccessSettings, updateSelectedBankPackage, acceptBankSuggestion, getBankSuggestionMatches, dismissBankSuggestion, formatSuggestionDate, updateMoneyInput, updateCreditLimit, recordCreditPayment, ignoreCreditMonth, restoreIgnoredCredit, updateBudget, addCategory, renameCategory, deleteCategory, addInstallmentPlan, editInstallmentPlan, cancelInstallmentEdit, payInstallment, requestInstallmentPayment, undoInstallmentPayment, removeInstallmentPlan,
     addGoal, editGoal, updateGoal, deleteGoal, archiveGoal, pauseGoal, resumeGoal, addGoalContribution, withdrawFromGoal, getGoalProgress, getGoalRemainingAmount, getGoalSuggestedMonthlySaving, getGoalSuggestedWeeklySaving, getGoalUnitLabel, getGoalTransactionTypeLabel, getGoalEstimatedValue, getGoalTrackingModeLabel, getGoalHealthLabel, getGoalScenario, getGoalTransactions, getGoalSummary, getGoalSavedValue, getGoalTargetValue,
     formatGoalAmount: privateFormatter(formatGoalAmount), formatGoalTrackedAmount: privateFormatter(formatGoalTrackedAmount),
     addRecurringItem, editRecurringItem, updateRecurringItem, deleteRecurringItem, toggleRecurringItem, getRecurringNextDueDate, markRecurringItemPaid, skipRecurringOccurrence, createTransactionFromRecurringItem, getRecurringStatusLabel, createPurchaseTransaction, setThemeMode, refreshMarketRates, getDaysUntilDue, resetRecurringForm,
     addDebt, editDebt, updateDebt, deleteDebt, toggleDebt, recordDebtPayment, calculateDebtPayoffPlan,
     addCategorizationRule, editCategorizationRule, updateCategorizationRule, deleteCategorizationRule, toggleCategorizationRule, matchTransactionCategoryRule, applyCategorizationRulesToTransaction, applyCategorizationRulesToAllTransactions, suggestCategorizationRules, acceptSuggestedCategorizationRule, bulkUpdateTransactionCategory,
     updateIncomeSettings, applyRecommendedBudgetPlan,
-    getTransactionCategoryLabel, getPaymentMethodLabel, getNecessityLabel, buildCsvReport, buildExcelReport, buildBackupJson, importBackup, backupImportBusy, exportPreviousBackup, createExportFile, saveBlobToDevice, exportReport, installApp, pushToast,
+    getTransactionCategoryLabel, getPaymentMethodLabel, getNecessityLabel, buildCsvReport, buildExcelReport, buildBackupJson, importBackup, backupImportBusy, getLocalHistory, undoLocalHistory, localHistoryRevision, exportPreviousBackup, createExportFile, saveBlobToDevice, exportReport, installApp, pushToast,
     setStorageMode, checkCloudSession, testCloudConnection, uploadCloudSnapshot, migrateLocalDataToCloud, downloadCloudSnapshot,
     askConfirm: confirmDialog.askConfirm, executeWithConfirm: confirmDialog.executeWithConfirm, confirmDialog,
     createCharts, syncCharts, scheduleChartSync, destroyCharts,
@@ -5622,7 +5784,7 @@ export function startBudgetyar() {
 
     cloudLastSnapshotJson = buildCloudSnapshotJson()
     void checkCloudSession().then((authenticated) => {
-      if (!authenticated || storageMode.value !== 'cloud') return
+      if (!authenticated || storageMode.value !== 'cloud' || cloudConflict.value) return
       if (cloudDirty.value && cloudSnapshotVersion.value > 0) {
         cloudReadyForAutoSync = true
         void syncCloudSnapshot(true)

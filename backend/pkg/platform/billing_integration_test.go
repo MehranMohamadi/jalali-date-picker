@@ -18,7 +18,7 @@ func TestBillingPaymentLifecycle(t *testing.T) {
 	defer cancel()
 	pool, err := pgxpool.New(ctx, url)
 	if err != nil { t.Fatal(err) }
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 	store := &Store{pool: pool}
 	suffix, err := newRandomHex(8)
 	if err != nil { t.Fatal(err) }
@@ -26,7 +26,13 @@ func TestBillingPaymentLifecycle(t *testing.T) {
 	for _, id := range []string{userA, userB} {
 		_, err = pool.Exec(ctx, `INSERT INTO budgetyar_users (id, username, full_name, password_hash) VALUES ($1, $1, 'Test', 'test-only')`, id)
 		if err != nil { t.Fatal(err) }
-		t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM budgetyar_users WHERE id = $1`, id) })
+		t.Cleanup(func() {
+			cleanupCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			defer stop()
+			if _, err := pool.Exec(cleanupCtx, `DELETE FROM budgetyar_users WHERE id = $1`, id); err != nil {
+				t.Errorf("cleanup test user: %v", err)
+			}
+		})
 	}
 	config := TestBillingConfig{Amount: 100, Currency: "USD", DurationDays: 30}
 	state, err := store.BillingStateForUser(ctx, userA, &config)
@@ -46,7 +52,7 @@ func TestBillingPaymentLifecycle(t *testing.T) {
 	state, err = store.BillingStateForUser(ctx, userA, &config)
 	if err != nil || !state.Subscription.ExpiresAt.Equal(expiresAt) { t.Fatalf("repeated callback extended Pro: %+v %v", state, err) }
 	if _, err = store.StartTestPayment(ctx, userA, config); !errors.Is(err, ErrPaymentConflict) { t.Fatalf("active user started another payment: %v", err) }
-	_, err = pool.Exec(ctx, `UPDATE budgetyar_subscriptions SET expires_at = NOW() - INTERVAL '1 minute' WHERE user_id = $1`, userA)
+	_, err = pool.Exec(ctx, `UPDATE budgetyar_subscriptions SET started_at = NOW() - INTERVAL '31 days', expires_at = NOW() - INTERVAL '1 minute' WHERE user_id = $1`, userA)
 	if err != nil { t.Fatal(err) }
 	state, err = store.BillingStateForUser(ctx, userA, &config)
 	if err != nil || state.Plan != Free || state.Subscription.Status != SubscriptionExpired { t.Fatalf("expiry did not revert to free: %+v %v", state, err) }
@@ -60,4 +66,6 @@ func TestBillingPaymentLifecycle(t *testing.T) {
 	if err != nil || cancelID == failedID { t.Fatalf("could not retry after failure: %s %v", cancelID, err) }
 	status, err = store.ResolveTestPayment(ctx, userB, cancelID, "cancelled", config)
 	if err != nil || status != PaymentCancelled { t.Fatalf("cancellation was not recorded: %s %v", status, err) }
+	retryID, err := store.StartTestPayment(ctx, userB, config)
+	if err != nil || retryID == cancelID { t.Fatalf("could not retry after cancellation: %s %v", retryID, err) }
 }

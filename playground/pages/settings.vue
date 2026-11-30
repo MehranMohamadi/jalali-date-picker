@@ -6,6 +6,7 @@ import { APP_VERSION } from '../version'
 const latestApkUrl = '/downloads/budgetyar-latest.apk'
 const nativeUpdates = registerPlugin<{ openApkDownload(): Promise<void> }>('BudgetyarUpdates')
 const budgetyar = useBudgetyar()
+const { widgetAvailable, widgetEnabled, widgetError, setWidgetEnabled } = usePaymentReminders()
 const { amountsHidden, lockEnabled, lockAvailable, nativeSupported, busy: privacyBusy, message: privacyMessage, toggleLock, refreshLock } = usePrivacy()
 onMounted(() => { void refreshLock() })
 const { pro, mcp } = useRuntimeConfig().public.releaseFeatures
@@ -32,6 +33,7 @@ const {
   cloudSyncMessage,
   storageMode,
   cloudDirty,
+  cloudConflict,
   canLoadDevelopmentData,
   setThemeMode,
   exportReport,
@@ -86,6 +88,13 @@ async function downloadLatestApk(event: MouseEvent) {
         <p v-if="nativeSupported" class="settings-hint">‏قفل در شروع و پس از بازگشت به برنامه با اثر انگشت یا رمز گوشی باز می‌شود. هنگام فعال‌بودن قفل، گرفتن تصویر از صفحه نیز محدود می‌شود.</p>
         <p v-else class="settings-hint">‏قفل اثر انگشت در نسخهٔ جدید اپ اندروید در دسترس است.</p>
         <p v-if="nativeSupported && !lockAvailable" class="settings-hint">‏اثر انگشت یا رمز صفحهٔ قفل گوشی را فعال کن، سپس <button type="button" class="soft-button" @click="refreshLock">‏دوباره بررسی کن</button>.</p>
+        <template v-if="widgetAvailable">
+          <button type="button" class="soft-button settings-action" :aria-pressed="widgetEnabled" @click="setWidgetEnabled(!widgetEnabled)">
+            {{ widgetEnabled ? '‏پنهان‌کردن مبلغ‌ها در ویجت' : '‏نمایش مبلغ‌ها در ویجت اندروید' }}
+          </button>
+          <p class="settings-hint">‏مبلغ‌ها در صفحهٔ اصلی گوشی دیده می‌شوند. با پوشاندن مبلغ‌ها یا فعال‌بودن قفل برنامه، ویجت مبلغ نشان نمی‌دهد.</p>
+          <p v-if="widgetError" role="status">{{ widgetError }}</p>
+        </template>
         <p class="settings-hint">‏پنهان‌کردن مبلغ‌ها فقط نمایش را تغییر می‌دهد؛ فایل پشتیبان و خروجی گزارش شامل مبلغ‌های اصلی هستند.</p>
         <p v-if="privacyMessage" class="settings-message" role="status">{{ privacyMessage }}</p>
       </section>
@@ -116,7 +125,7 @@ async function downloadLatestApk(event: MouseEvent) {
         </div>
       </section>
 
-      <section class="settings-panel glass-panel">
+      <section id="device-backup" class="settings-panel glass-panel">
         <div class="settings-panel-head">
           <span class="settings-panel-icon"><HardDrive :size="20" aria-hidden="true" /></span>
           <div><h2>‏پشتیبان‌گیری</h2><p>‏یک نسخه از اطلاعاتت را در فایل نگه دار یا فایل قبلی را بازیابی کن.</p></div>
@@ -128,6 +137,7 @@ async function downloadLatestApk(event: MouseEvent) {
           <button class="soft-button settings-action" type="button" :disabled="backupImportBusy" @click="chooseBackupFile">
             <Upload :size="18" aria-hidden="true" />‏بازیابی از فایل
           </button>
+          <NuxtLink to="/change-history" class="soft-button settings-action">‏تاریخچهٔ تغییرات</NuxtLink>
           <button class="soft-button settings-action" type="button" :disabled="backupImportBusy" @click="exportPreviousBackup">
             <Download :size="18" aria-hidden="true" />‏فایل قبل از آخرین بازیابی
           </button>
@@ -159,11 +169,16 @@ async function downloadLatestApk(event: MouseEvent) {
           <NuxtLink v-else-if="cloudAuthStatus === 'unauthenticated'" to="/login" class="primary-button settings-action">‏ورود یا ساخت حساب</NuxtLink>
           <button v-else-if="cloudAuthStatus === 'unavailable'" class="soft-button settings-action" type="button" @click="budgetyar.checkCloudSession">‏تلاش دوباره برای اتصال</button>
           <template v-else-if="cloudAuthStatus === 'authenticated'">
+            <div v-if="cloudConflict" class="settings-message" role="alert">
+              <strong>‏تعارض نسخهٔ ابری</strong>
+              <p>‏نسخهٔ روی این دستگاه و نسخهٔ ابری حفظ شده‌اند. ابتدا فایل نسخهٔ دستگاه را بگیرید. اگر نسخهٔ ابری را دریافت کنید، نسخهٔ فعلی به‌عنوان پشتیبان روی دستگاه نگه داشته می‌شود.</p>
+              <button class="soft-button settings-action" type="button" @click="exportReport('JSON')">‏پشتیبان نسخهٔ این دستگاه</button>
+            </div>
             <p class="settings-hint" role="status">
               {{ cloudDirty ? '‏تغییرات این دستگاه هنوز همگام‌سازی نشده‌اند.' : cloudSnapshotVersion ? '‏یک نسخه از اطلاعات در فضای ابری وجود دارد.' : '‏برای شروع، اطلاعات این دستگاه را ارسال کن یا نسخهٔ ابری را دریافت کن.' }}
             </p>
             <div class="settings-actions">
-              <button class="primary-button settings-action" type="button" :disabled="cloudSyncStatus === 'working'" @click="migrateLocalDataToCloud">
+              <button class="primary-button settings-action" type="button" :disabled="cloudSyncStatus === 'working' || cloudConflict" @click="migrateLocalDataToCloud">
                 <CloudUpload :size="18" aria-hidden="true" />‏ارسال اطلاعات این دستگاه
               </button>
               <button class="soft-button settings-action" type="button" :disabled="cloudSyncStatus === 'working'" @click="downloadCloudSnapshot">
@@ -203,6 +218,14 @@ async function downloadLatestApk(event: MouseEvent) {
           <button class="soft-button settings-action" type="button" @click="loadDevelopmentData">‏بارگذاری دادهٔ نمونه</button>
         </details>
       </section>
+      <section class="settings-panel settings-panel-wide glass-panel">
+        <h2 class="settings-info-title">‏دربارهٔ جیب‌طلا</h2>
+        <nav class="settings-actions" aria-label="‏راهنما و اطلاعات نسخهٔ آزمایشی">
+          <NuxtLink to="/support" class="soft-button settings-action">‏راهنما و پشتیبانی</NuxtLink>
+          <NuxtLink to="/privacy" class="soft-button settings-action">‏حریم خصوصی</NuxtLink>
+          <NuxtLink to="/terms" class="soft-button settings-action">‏شرایط نسخهٔ آزمایشی</NuxtLink>
+        </nav>
+      </section>
       <details v-if="mcp" class="workspace-disclosure settings-connections">
         <summary class="soft-button">‏اتصال به ابزارها و Codex</summary>
         <McpConnections />
@@ -212,6 +235,8 @@ async function downloadLatestApk(event: MouseEvent) {
 </template>
 
 <style scoped>
+#device-backup { scroll-margin-top: 5rem; }
+.settings-info-title { margin: 0; font-size: 1rem; }
 .settings-page { display: grid; gap: 16px; }
 .settings-heading { padding: 2px 4px; }
 .settings-heading h1 { font-size: 1.5rem; margin: 0 0 4px; }
