@@ -88,3 +88,10 @@ describe('budgetyar planning utilities', () => {
     expect(result.score).toBeLessThan(45)
   })
 })
+
+it('preserves the billing day through short months and starts on or after the contract', () => {
+  const item = { type: 'expense', amount: 1, frequency: 'monthly', startDate: '1403/06/31' } as const
+  expect(getRecurringNextDueDate(item, '1404/01/01')).toBe('1404/01/31')
+  expect(getRecurringNextDueDate({ ...item, dueDay: 3 }, item.startDate)).toBe('1403/07/03')
+  expect(getRecurringNextDueDate({ ...item, frequency: 'daily' }, '1406/02/01')).toBe('1406/02/01')
+})

@@ -25,3 +25,15 @@ func TestSummarizeTransactions(t *testing.T) {
 		t.Fatalf("unexpected summary: %#v", got)
 	}
 }
+
+func TestCreditSettlementAcrossYearBoundary(t *testing.T) {
+	items := []Transaction{
+		{Type: "expense", Date: "1403/12/30", Amount: 300, PaymentMethod: "credit", SourceType: "installment"},
+		{Type: "expense", Date: "1404/01/01", Amount: 120, PaymentMethod: "cash", SourceType: "credit-payment"},
+	}
+	all := SummarizeTransactions(items, "", "")
+	next := SummarizeTransactions(items, "1404/01/01", "")
+	if all.TotalExpense != 300 || all.Balance != -300 || next.TotalExpense != 0 || next.Count != 1 {
+		t.Fatalf("unexpected all-time or new year summary: %#v %#v", all, next)
+	}
+}

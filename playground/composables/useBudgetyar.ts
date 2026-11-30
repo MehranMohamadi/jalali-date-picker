@@ -26,6 +26,7 @@ import {
   getCashflowRiskLevel,
   getPurchaseDecision,
   getRecurringNextDueDate as getPlanningRecurringNextDueDate,
+  nextRecurringOccurrence,
   type CashflowForecastDay,
   type CashflowRiskLevel,
   type PurchaseDecisionResult,
@@ -803,7 +804,7 @@ const todayExpense = computed(() => expenseTransactions.value.filter((item) => n
 const todayIncome = computed(() => incomeTransactions.value.filter((item) => normalizeJalaliDate(item.date) === todayKey.value).reduce((sum, item) => sum + item.amount, 0))
 const averageDailyExpense = computed(() => Math.round(totalExpense.value / Math.max(currentJalaliDate.day, 1)))
 const latestExpenses = computed(() =>
-  [...transactions.value]
+  [...postedTransactions.value]
     .filter((item) => item.type === 'expense' && item.sourceType !== 'credit-payment')
     .sort((a, b) => normalizeJalaliDate(b.date).localeCompare(normalizeJalaliDate(a.date)) || b.id - a.id)
     .slice(0, 3),
@@ -913,7 +914,9 @@ const commitmentInstallmentDue = computed(() =>
     .filter((item) => item.dueDate <= currentMonthEndKey.value)
     .reduce((sum, item) => sum + item.amount, 0),
 )
-const balanceAfterCommitments = computed(() => balanceAfterCreditPayment.value - commitmentInstallmentDue.value)
+const currentDebtDues = computed(() => getManualDebtDues(currentMonthEndKey.value))
+const commitmentPlanDue = computed(() => commitmentInstallmentDue.value + currentDebtDues.value.reduce((sum, item) => sum + item.amount, 0))
+const balanceAfterCommitments = computed(() => balanceAfterCreditPayment.value - commitmentPlanDue.value)
 const balanceDeductionBreakdown = computed<Array<{ label: string; amount: number; creditMonth?: string }>>(() => [
   { label: 'هزینه‌ها و پرداخت‌های نقدی ثبت‌شده', amount: cashExpense.value },
   ...creditMonths.value.filter((month) => month.remaining > 0).map((month) => ({
@@ -921,6 +924,7 @@ const balanceDeductionBreakdown = computed<Array<{ label: string; amount: number
     amount: month.remaining,
     creditMonth: month.month,
   })),
+  ...currentDebtDues.value.map((item) => ({ label: `‏پرداخت بدهی «${item.title}» · ${item.date}`, amount: item.amount })),
   ...unpaidInstallmentOccurrences.value
     .filter((item) => item.dueDate <= currentMonthEndKey.value)
     .map((item) => ({
@@ -1012,15 +1016,16 @@ const subscriptionSummaries = computed(() => recurringSummaries.value.filter((it
 const generalRecurringSummaries = computed(() => recurringSummaries.value.filter((item) => !item.isSubscription))
 const activeSubscriptionSummaries = computed(() => subscriptionSummaries.value.filter((item) => item.isActive))
 const nearDueSubscriptions = computed(() => subscriptionSummaries.value.filter((item) => item.status === 'due' || item.status === 'upcoming' || item.status === 'overdue'))
-const cashflowForecastDays = computed<CashflowForecastDay[]>(() =>
-  buildCashflowTimeline({
+function forecastDays(openingBalance: number, purchase?: Transaction) {
+  return buildCashflowTimeline({
     startDate: todayKey.value,
     days: getForecastDayCount(),
-    openingBalance: balanceAfterCreditPayment.value,
-    events: getCashflowEvents(),
+    openingBalance,
+    events: getCashflowEvents(purchase),
     lowBalanceThreshold: Math.max(weeklyBudgetAllowance.value, 1),
-  }),
-)
+  })
+}
+const cashflowForecastDays = computed(() => forecastDays(balanceAfterCreditPayment.value))
 const projectedEndOfMonthBalance = computed(() => cashflowForecastDays.value.at(-1)?.projectedBalance ?? balanceAfterCreditPayment.value)
 const lowestProjectedBalance = computed(() => cashflowForecastDays.value.reduce((lowest, day) => Math.min(lowest, day.projectedBalance), balanceAfterCreditPayment.value))
 const cashflowRiskLevel = computed<CashflowRiskLevel>(() => getCashflowRiskLevel(cashflowForecastDays.value, creditExpense.value > creditLimit.value && creditLimit.value > 0))
@@ -1033,29 +1038,67 @@ const cashflowWarnings = computed(() => {
 
   return warnings
 })
-const safeDailySpend = computed(() => {
-  const remainingDays = Math.max(cashflowForecastDays.value.length, 1)
-  const knownExpense = cashflowForecastDays.value.reduce((sum, day) => sum + day.recurringExpense + day.installmentExpense, 0)
-  const goalReserve = Math.round(activeGoals.value.reduce((sum, goal) => sum + getGoalSuggestedWeeklySaving(goal), 0) / 7)
-  const available = Math.max(0, balanceAfterCreditPayment.value - knownExpense - goalReserve)
-
-  return Math.floor(available / remainingDays)
-})
-const safeWeeklySpend = computed(() => safeDailySpend.value * 7)
+function dailySpendLimit(opening: number, days: CashflowForecastDay[]) {
+  const count = Math.max(days.length, 1)
+  const knownExpense = days.reduce((sum, day) => sum + day.expense - day.plannedBudgetExpense, 0)
+  const goalReserve = activeGoals.value.reduce((sum, goal) => sum + Math.min(
+    getGoalRemainingAmount(goal), Math.ceil(getGoalSuggestedWeeklySaving(goal) * count / 7),
+  ), 0)
+  return Math.max(0, Math.floor((opening - knownExpense - goalReserve) / count))
+}
+const safeDailySpend = computed(() => dailySpendLimit(balanceAfterCreditPayment.value, cashflowForecastDays.value))
+const safeWeeklySpend = computed(() => safeDailySpend.value * Math.min(7, cashflowForecastDays.value.length))
 const purchaseDecision = computed(() => buildPurchaseDecision())
-const activeDebts = computed(() => debts.value.filter((debt) => debt.isActive))
-const totalDebtRemaining = computed(() => activeDebts.value.reduce((sum, debt) => sum + debt.remainingAmount, 0) + creditExpense.value)
-const totalMinimumDebtPayments = computed(() => activeDebts.value.reduce((sum, debt) => sum + debt.minimumMonthlyPayment, 0))
-const totalExtraDebtPayments = computed(() => activeDebts.value.reduce((sum, debt) => sum + (debt.extraMonthlyPayment ?? 0), 0))
+const installmentBalances = computed(() => {
+  const balances = new Map(installments.value.map((plan) => [String(plan.id), 0]))
+  for (const item of unpaidInstallmentOccurrences.value) {
+    const id = String(item.planId)
+    balances.set(id, (balances.get(id) ?? 0) + item.amount)
+  }
+  return balances
+})
+const activeDebts = computed(() => debts.value.filter((debt) => debt.isActive).map((debt) => {
+  const scheduled = debt.linkedInstallmentId && installmentBalances.value.get(debt.linkedInstallmentId)
+  return typeof scheduled === 'number' ? { ...debt, remainingAmount: scheduled } : debt
+}))
+const independentDebts = computed(() => activeDebts.value.filter((debt) => !installmentBalances.value.has(debt.linkedInstallmentId ?? '')))
+const totalDebtRemaining = computed(() => independentDebts.value.reduce((sum, debt) => sum + debt.remainingAmount, 0)
+  + creditExpense.value + unpaidInstallmentOccurrences.value.reduce((sum, item) => sum + item.amount, 0))
+const totalMinimumDebtPayments = computed(() => activeDebts.value.reduce((sum, debt) => sum + Math.min(debt.remainingAmount, debt.minimumMonthlyPayment), 0))
+const totalExtraDebtPayments = computed(() => activeDebts.value.reduce((sum, debt) => sum + Math.min(
+  Math.max(0, debt.remainingAmount - debt.minimumMonthlyPayment), debt.extraMonthlyPayment ?? 0,
+), 0))
+const monthlyRecordedDebtPayments = computed(() => {
+  const paid = new Map<string, number>()
+  for (const item of expenseTransactions.value) {
+    if (item.sourceType === 'manual' && item.sourceId) paid.set(item.sourceId, (paid.get(item.sourceId) ?? 0) + item.amount)
+  }
+  return paid
+})
+const monthlyDebtPayments = computed(() => {
+  const schedule = installmentMonthlySchedule.value.find((row) => row.month === todayKey.value.slice(0, 7))
+  const recorded = [...monthlyRecordedDebtPayments.value.values()].reduce((sum, amount) => sum + amount, 0)
+  return recorded + (schedule?.total ?? 0) + currentDebtDues.value.reduce((sum, item) => sum + item.amount, 0)
+})
 const snowballDebtPlan = computed(() => calculateDebtPayoffPlan('snowball'))
 const avalancheDebtPlan = computed(() => calculateDebtPayoffPlan('avalanche'))
 const selectedDebtPayoffPlan = computed(() => (selectedDebtStrategy.value === 'snowball' ? snowballDebtPlan.value : avalancheDebtPlan.value))
-const recommendedDebtStrategy = computed<DebtPayoffStrategy>(() => avalancheDebtPlan.value.totalInterest < snowballDebtPlan.value.totalInterest ? 'avalanche' : 'snowball')
-const debtFreedomDate = computed(() => formatJalaliInputDate(addJalaliDays(currentJalaliDate, selectedDebtPayoffPlan.value.monthsToPayoff * 30)))
-const estimatedInterestSavings = computed(() => Math.max(0, snowballDebtPlan.value.totalInterest - avalancheDebtPlan.value.totalInterest))
+const recommendedDebtStrategy = computed<DebtPayoffStrategy | null>(() => {
+  const snowball = snowballDebtPlan.value
+  const avalanche = avalancheDebtPlan.value
+  if (!snowball.order.length || (snowball.monthsToPayoff === null && avalanche.monthsToPayoff === null)) return null
+  return avalanche.monthsToPayoff !== null && (snowball.monthsToPayoff === null || avalanche.totalInterest < snowball.totalInterest)
+    ? 'avalanche' : 'snowball'
+})
+const debtFreedomDate = computed(() => {
+  const months = selectedDebtPayoffPlan.value.monthsToPayoff
+  return months ? formatJalaliInputDate(addJalaliMonths(currentJalaliDate, months)) : '—'
+})
+const estimatedInterestSavings = computed(() => snowballDebtPlan.value.monthsToPayoff === null || avalancheDebtPlan.value.monthsToPayoff === null
+  ? null : Math.max(0, snowballDebtPlan.value.totalInterest - avalancheDebtPlan.value.totalInterest))
 const nextDebtDue = computed(() =>
   [...activeDebts.value]
-    .filter((debt) => debt.dueDay)
+    .filter((debt) => debt.remainingAmount > 0 && debt.dueDay)
     .sort((a, b) => (a.dueDay ?? 31) - (b.dueDay ?? 31))[0],
 )
 const activeCategorizationRules = computed(() =>
@@ -1087,7 +1130,7 @@ const financialHealthScore = computed(() => {
     totalBudget: totalBudget.value,
     overBudgetCategoryCount: categoryTotals.value.filter((item) => item.budget > 0 && item.spent > item.budget).length,
     categoryCount: categoryTotals.value.filter((item) => item.budget > 0).length,
-    monthlyDebtPayments: totalMinimumDebtPayments.value + totalExtraDebtPayments.value + monthlyInstallmentDue.value,
+    monthlyDebtPayments: monthlyDebtPayments.value,
     projectedBalance: projectedEndOfMonthBalance.value,
     nonEssentialExpense: nonEssentialExpense.value,
     goalsSaved: totalGoalsSaved.value,
@@ -1365,11 +1408,11 @@ const statsCashFlowChartData = computed<ChartData<'bar'>>(() => {
 
   if (cashFlowMode.value === 'afterCommitments') {
     return {
-      labels: ['پول کل', 'بدهی اعتبار', 'قسط‌ها', 'مانده واقعی'],
+      labels: ['پول کل', 'بدهی اعتبار', '‏اقساط و بدهی ماهانه', 'مانده واقعی'],
       datasets: [
         {
           label: 'بعد از تعهدات',
-          data: [cashBeforeCreditPayment.value, creditExpense.value, commitmentInstallmentDue.value, balanceAfterCommitments.value],
+          data: [cashBeforeCreditPayment.value, creditExpense.value, commitmentPlanDue.value, balanceAfterCommitments.value],
           backgroundColor: ['#34d399', '#fb7185', '#facc15', '#60a5fa'],
           borderRadius: 12,
           borderSkipped: false,
@@ -1436,7 +1479,7 @@ const monthlyTrendPoints = computed(() =>
 )
 
 const hasMonthlyTrendData = computed(() => monthlyTrendPoints.value.some((point) => point.income > 0 || point.expense > 0))
-const commitmentTotal = computed(() => creditExpense.value + commitmentInstallmentDue.value)
+const commitmentTotal = computed(() => creditExpense.value + commitmentPlanDue.value)
 const flexibleAfterCommitments = computed(() => Math.max(balanceAfterCommitments.value, 0))
 
 const statsMonthlyTrendChartData = computed<ChartData<'line'>>(() => ({
@@ -1476,11 +1519,11 @@ const statsMonthlyTrendChartData = computed<ChartData<'line'>>(() => ({
 }))
 
 const statsCommitmentChartData = computed<ChartData<'doughnut'>>(() => ({
-  labels: ['اعتبار باز', 'اقساط تا پایان ماه', 'قابل‌خرج'],
+  labels: ['اعتبار باز', '‏اقساط و بدهی تا پایان ماه', 'قابل‌خرج'],
   datasets: [{
     data: [
       creditExpense.value,
-      commitmentInstallmentDue.value,
+      commitmentPlanDue.value,
       flexibleAfterCommitments.value,
     ],
     backgroundColor: ['#fb7185', '#facc15', '#34d399'],
@@ -1516,7 +1559,7 @@ const dashboardCards = computed(() => [
     label: 'مانده واقعی',
     value: balanceAfterCommitments.value,
     icon: '💵',
-    hint: 'بعد از اعتبار و قسط‌های سررسید',
+    hint: '‏بعد از اعتبار، اقساط و پرداخت ماهانهٔ بدهی',
     className: 'card-blue',
     details: balanceDeductionBreakdown.value.map((item) => ({ label: item.label, value: formatMoney(item.amount), actionId: item.creditMonth })),
   },
@@ -2626,6 +2669,13 @@ function removeInstallmentPlan(id: number) {
   const plan = installments.value.find((item) => item.id === id)
   const title = plan ? ` «${plan.title}»` : ''
   confirmDialog.executeWithConfirm(() => {
+    const remaining = installmentBalances.value.get(String(id))
+    if (remaining !== undefined) {
+      debts.value = debts.value.map((debt) => debt.linkedInstallmentId === String(id)
+        ? { ...debt, linkedInstallmentId: undefined, remainingAmount: remaining,
+            principalAmount: Math.max(debt.principalAmount, remaining), updatedAt: todayKey.value }
+        : debt)
+    }
     installments.value = installments.value.filter((item) => item.id !== id)
     if (editingInstallmentId.value === id) resetInstallmentForm()
     pushToast('قسط حذف شد 🗑️', true)
@@ -3141,7 +3191,7 @@ function getRecurringNextDueDate(item: BudgetyarRecurringItem) {
   let cursor = getPlanningRecurringNextDueDate({ ...item, lastAppliedDate: undefined }, item.startDate)
   while (cursor && (!item.endDate || cursor <= item.endDate)) {
     if (!handled.has(cursor)) return cursor
-    cursor = getNextRecurringDateAfter(item, cursor)
+    cursor = nextRecurringOccurrence(item, cursor)
   }
 
   return ''
@@ -3225,7 +3275,48 @@ function getForecastDayCount() {
   return Math.max(1, getJalaliDateDistance(todayKey.value, currentMonthEndKey.value) + 1)
 }
 
-function getCashflowEvents() {
+function getManualDebtDues(endDate: string) {
+  const events: Array<{ date: string; amount: number; title: string }> = []
+  for (const debt of independentDebts.value) {
+    const monthly = debt.minimumMonthlyPayment + (debt.extraMonthlyPayment ?? 0)
+    if (!monthly) continue
+    const start = [debt.createdAt, debt.startDate].filter((date): date is string => !!date && !!parseJalaliInput(date))
+      .map(normalizeJalaliDate).sort().at(-1) ?? todayKey.value
+    const paidByMonth = new Map<string, number>()
+    for (const payment of postedTransactions.value) {
+      if (payment.type !== 'expense' || payment.sourceType !== 'manual' || payment.sourceId !== debt.id) continue
+      const month = normalizeJalaliDate(payment.date).slice(0, 7)
+      paidByMonth.set(month, (paidByMonth.get(month) ?? 0) + payment.amount)
+    }
+    const first = parseJalaliInput(start)!
+    const currentMonth = todayKey.value.slice(0, 7)
+    let remaining = debt.remainingAmount
+    let arrears = 0
+    for (let offset = 0; remaining > 0; offset++) {
+      const month = addJalaliMonths(first, offset)
+      const day = Math.min(debt.dueDay || 1, getJalaliMonthLength(month.year, month.month))
+      const due = formatJalaliInputDate({ ...month, day })
+      if (due > endDate) break
+      if (due < start) continue
+      const key = due.slice(0, 7)
+      const paid = paidByMonth.get(key) ?? 0
+      if (key < currentMonth) {
+        arrears = Math.max(0, arrears + debt.minimumMonthlyPayment - paid)
+        continue
+      }
+      const pastDue = Math.min(remaining, Math.max(0, arrears - paid))
+      if (pastDue) events.push({ date: todayKey.value, amount: pastDue, title: debt.title })
+      remaining -= pastDue
+      const amount = Math.min(remaining, Math.max(0, monthly - Math.max(0, paid - arrears)))
+      if (amount > 0) events.push({ date: due < todayKey.value ? todayKey.value : due, amount, title: debt.title })
+      remaining -= amount
+      arrears = 0
+    }
+  }
+  return events
+}
+
+function getCashflowEvents(purchase?: Transaction) {
   const events: Array<{ date: string; amount: number; kind: 'income' | 'expense'; source?: 'recurring' | 'installment' | 'budget' }> = []
   const forecastDays = getForecastDayCount()
   const endDate = formatJalaliInputDate(addJalaliDays(currentJalaliDate, forecastDays - 1))
@@ -3233,10 +3324,13 @@ function getCashflowEvents() {
   const planningEndDate = formatJalaliInputDate({ ...lastMonth, day: getJalaliMonthLength(lastMonth.year, lastMonth.month) })
   const scheduledEvents: typeof events = []
 
+  for (const due of getManualDebtDues(planningEndDate)) {
+    scheduledEvents.push({ date: due.date, amount: due.amount, kind: 'expense' })
+  }
   scheduledEvents.push(...getForecastInstallmentEvents(
     unpaidInstallmentOccurrences.value.filter((item) => !item.scheduledPaymentDate), todayKey.value, planningEndDate,
   ))
-  for (const item of transactions.value) {
+  for (const item of purchase ? [...transactions.value, purchase] : transactions.value) {
     const date = normalizeJalaliDate(item.date)
     if (date <= todayKey.value || date > planningEndDate || item.sourceType === 'credit-payment') continue
     const source = item.sourceType === 'installment' || item.sourceType === 'recurring' ? item.sourceType : undefined
@@ -3269,7 +3363,8 @@ function getCashflowEvents() {
     const spent = postedTransactions.value
       .filter((item) => item.type === 'expense' && item.sourceType !== 'credit-payment' && normalizeJalaliDate(item.date).slice(0, 7) === month)
       .reduce((sum, item) => sum + item.amount, 0)
-    const remaining = Math.max(0, totalBudget.value - spent - (scheduledByMonth.get(month) ?? 0))
+    const purchaseSpent = purchase && purchase.date <= todayKey.value && purchase.date.slice(0, 7) === month ? purchase.amount : 0
+    const remaining = Math.max(0, totalBudget.value - spent - purchaseSpent - (scheduledByMonth.get(month) ?? 0))
     const monthlyDaysRemaining = getJalaliDateDistance(days[0]!, monthEnd) + 1
     const dailyAmount = Math.floor(remaining / monthlyDaysRemaining)
     const remainder = remaining % monthlyDaysRemaining
@@ -3302,31 +3397,9 @@ function getRecurringOccurrences(item: BudgetyarRecurringItem, endDate: string) 
       const date = cursor < todayKey.value ? todayKey.value : cursor
       occurrences.set(date, (occurrences.get(date) ?? 0) + 1)
     }
-    cursor = getNextRecurringDateAfter(item, cursor)
+    cursor = nextRecurringOccurrence(item, cursor)
   }
   return occurrences
-}
-
-function getNextRecurringDateAfter(item: BudgetyarRecurringItem, date: string) {
-  const parsed = parseJalaliInput(date)
-  if (!parsed) return ''
-  if (item.frequency === 'daily') return formatJalaliInputDate(addJalaliDays(parsed, 1))
-  if (item.frequency === 'weekly') return formatJalaliInputDate(addJalaliDays(parsed, 7))
-  if (item.frequency === 'quarterly') {
-    const nextMonth = addJalaliMonths(parsed, 3)
-    return formatJalaliInputDate({ ...nextMonth, day: Math.min(item.dueDay ?? parsed.day, getJalaliMonthLength(nextMonth.year, nextMonth.month)) })
-  }
-  if (item.frequency === 'biannual') {
-    const nextMonth = addJalaliMonths(parsed, 6)
-    return formatJalaliInputDate({ ...nextMonth, day: Math.min(item.dueDay ?? parsed.day, getJalaliMonthLength(nextMonth.year, nextMonth.month)) })
-  }
-  if (item.frequency === 'yearly') {
-    const nextYear = parsed.year + 1
-    return formatJalaliInputDate({ year: nextYear, month: parsed.month, day: Math.min(parsed.day, getJalaliMonthLength(nextYear, parsed.month)) })
-  }
-
-  const nextMonth = addJalaliMonths(parsed, 1)
-  return formatJalaliInputDate({ ...nextMonth, day: Math.min(item.dueDay ?? parsed.day, getJalaliMonthLength(nextMonth.year, nextMonth.month)) })
 }
 
 function getJalaliDateDistance(startDate: string, endDate: string) {
@@ -3358,6 +3431,17 @@ function buildPurchaseDecision() {
   const weeklyBudget = weeklyCategory?.weeklyBudget ?? weeklyBudgetAllowance.value
   const weeklySpent = weeklyExpenseTransactions.value.filter((item) => item.category === purchaseForm.categoryId).reduce((sum, item) => sum + item.amount, 0)
   const beforeBalance = projectedEndOfMonthBalance.value
+  const purchase = purchaseTransaction(0)
+  let opening = balanceAfterCreditPayment.value
+  if (purchase.date <= todayKey.value) {
+    if (purchase.paymentMethod === 'credit') {
+      const ledger = getCreditLedger([...postedTransactions.value, purchase])
+      opening = cashBeforeCreditPayment.value - applyCreditAdjustments(ledger.months, creditAdjustments.value)
+        .reduce((sum, month) => sum + month.remaining, 0)
+    } else opening -= amount
+  }
+  const days = forecastDays(opening, purchase)
+  const afterBalance = days.at(-1)?.projectedBalance ?? opening
   const decision = getPurchaseDecision({
     amount,
     categoryBudget,
@@ -3365,6 +3449,7 @@ function buildPurchaseDecision() {
     weeklyBudget,
     weeklySpent,
     projectedBalance: beforeBalance,
+    projectedBalanceAfter: afterBalance,
     safeDailySpend: safeDailySpend.value,
     creditLimit: creditLimit.value,
     creditUsed: creditExpense.value,
@@ -3374,7 +3459,6 @@ function buildPurchaseDecision() {
     highPriorityGoalRemaining: activeGoals.value.filter((goal) => goal.priority === 'high').reduce((sum, goal) => sum + getGoalRemainingAmount(goal), 0),
     hasNearDueObligation: upcomingInstallments.value.length > 0 || upcomingRecurringItems.value.length > 0 || dueRecurringItems.value.length > 0,
   })
-  const afterBalance = beforeBalance - (purchaseForm.paymentMethod === 'cash' ? amount : 0)
 
   return {
     ...decision,
@@ -3392,7 +3476,7 @@ function buildPurchaseDecision() {
       projectedBalanceBefore: beforeBalance,
       projectedBalanceAfter: afterBalance,
       safeDailySpendBefore: safeDailySpend.value,
-      safeDailySpendAfter: Math.max(0, Math.floor(afterBalance / Math.max(cashflowForecastDays.value.length, 1))),
+      safeDailySpendAfter: dailySpendLimit(opening, days),
     },
     creditImpact: purchaseForm.paymentMethod === 'credit'
       ? {
@@ -3437,11 +3521,9 @@ function getPurchaseSuggestionTexts(suggestions: string[]) {
   return suggestions.map((item) => labels[item]).filter(Boolean)
 }
 
-function createPurchaseTransaction() {
-  if (!purchaseForm.amount) return
-
-  transactions.value = [{
-    id: nextTransactionId(),
+function purchaseTransaction(id: number): Transaction {
+  return {
+    id,
     type: 'expense',
     title: purchaseForm.note.trim() || 'خرید برنامه‌ریزی‌شده',
     amount: Math.max(0, Number(purchaseForm.amount) || 0),
@@ -3452,7 +3534,13 @@ function createPurchaseTransaction() {
     isEssential: purchaseForm.isEssential,
     isLoan: false,
     sourceType: 'manual',
-  }, ...transactions.value]
+  }
+}
+
+function createPurchaseTransaction() {
+  if (!purchaseForm.amount) return
+
+  transactions.value = [purchaseTransaction(nextTransactionId()), ...transactions.value]
   Object.assign(purchaseForm, { amount: 0, categoryId: 'other', date: todayKey.value, isEssential: false, paymentMethod: 'cash', note: '' })
   pushToast('خرید به تراکنش تبدیل شد ✅', true)
 }
@@ -3560,7 +3648,13 @@ function toggleDebt(id: string) {
 
 function recordDebtPayment(debt: BudgetyarDebt, amount = 0) {
   const current = debts.value.find((item) => item.id === debt.id)
-  if (deviceReadBlocked.value || !current?.isActive || current.remainingAmount <= 0 || !canEditPrivateAmount()) return
+  if (deviceReadBlocked.value || !current?.isActive || !canEditPrivateAmount()) return
+  const plan = installments.value.find((item) => String(item.id) === current.linkedInstallmentId)
+  if (plan) {
+    requestInstallmentPayment(plan)
+    return
+  }
+  if (current.remainingAmount <= 0) return
   const rawAmount = amount || window.prompt('مبلغ پرداخت بدهی', formatMoneyInput(current.remainingAmount))
   if (rawAmount === null) return
   const value = typeof rawAmount === 'number' ? rawAmount : parseMoneyInput(rawAmount)
@@ -3931,7 +4025,7 @@ function buildExcelReport() {
   <p>درآمد ماه: ${formatMoney(totalIncome.value)}</p>
   <p>هزینه ماه: ${formatMoney(totalExpense.value)}</p>
   <p>بدهی اعتبار تسویه‌نشده: ${formatMoney(creditExpense.value)}</p>
-  <p>قسط‌های سررسید تا پایان ماه: ${formatMoney(commitmentInstallmentDue.value)}</p>
+  <p>‏اقساط و پرداخت ماهانه بدهی تا پایان ماه: ${formatMoney(commitmentPlanDue.value)}</p>
   <p>خرج ضروری: ${formatMoney(essentialExpense.value)}</p>
   <p>خرج غیرضروری: ${formatMoney(nonEssentialExpense.value)}</p>
   <p>مانده بعد از تعهدات: ${formatMoney(balanceAfterCommitments.value)}</p>
@@ -5574,7 +5668,7 @@ export function useBudgetyar() {
     activeGoals, archivedGoals, totalGoalsTarget, totalGoalsSaved, totalGoalsRemaining, nearestGoal,
     activeRecurringItems, recurringSummaries, upcomingRecurringItems, dueRecurringItems, overdueRecurringItems, upcomingExpenseItems, monthlyRecurringIncomeTotal, monthlyRecurringExpenseTotal, monthlySubscriptionsTotal, annualSubscriptionsTotal, subscriptionSummaries, generalRecurringSummaries, activeSubscriptionSummaries, nearDueSubscriptions,
     cashflowForecastDays, projectedEndOfMonthBalance, lowestProjectedBalance, cashflowRiskLevel, cashflowWarnings, safeDailySpend, safeWeeklySpend,
-    activeDebts, totalDebtRemaining, totalMinimumDebtPayments, totalExtraDebtPayments, snowballDebtPlan, avalancheDebtPlan, selectedDebtPayoffPlan, recommendedDebtStrategy, debtFreedomDate, estimatedInterestSavings, nextDebtDue,
+    activeDebts, monthlyDebtPayments, totalDebtRemaining, totalMinimumDebtPayments, totalExtraDebtPayments, snowballDebtPlan, avalancheDebtPlan, selectedDebtPayoffPlan, recommendedDebtStrategy, debtFreedomDate, estimatedInterestSavings, nextDebtDue,
     activeCategorizationRules, suggestedCategorizationRules,
     recentMonthlyIncome, averageMonthlyIncome, lowestRecentMonthlyIncome, highestRecentMonthlyIncome, incomeVolatilityPercent, recommendedBudgetBase, recommendedEssentialBudget, recommendedSavingBudget, recommendedFlexibleBudget, badMonthReserveSuggestion, irregularIncomeWarnings,
     financialHealthScore, financialHealthLevel, financialHealthSuggestions, financialHealthWarnings, financialHealthStrengths,

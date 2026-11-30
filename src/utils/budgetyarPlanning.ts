@@ -48,6 +48,7 @@ export interface PurchaseDecisionInput {
   weeklyBudget: number
   weeklySpent: number
   projectedBalance: number
+  projectedBalanceAfter?: number
   safeDailySpend: number
   creditLimit?: number
   creditUsed?: number
@@ -107,10 +108,14 @@ export function getRecurringNextDueDate(item: RecurringItemLike, today: string) 
   let cursor = nextOccurrenceOnOrAfter(item, start)
   const end = item.endDate ? normalizePlanningDate(item.endDate) : ''
 
-  for (let guard = 0; guard < 500 && cursor; guard += 1) {
+  if ((item.frequency === 'daily' || item.frequency === 'weekly') && cursor < current) {
+    const interval = item.frequency === 'daily' ? 1 : 7
+    cursor = addDaysToKey(cursor, Math.ceil(daysBetween(cursor, current) / interval) * interval)
+  }
+  while (cursor) {
     if (end && cursor > end) return ''
     if (cursor >= current && cursor !== item.lastAppliedDate && !item.skippedDates?.includes(cursor)) return cursor
-    cursor = addFrequency(cursor, item.frequency, item.dueDay)
+    cursor = nextRecurringOccurrence(item, cursor)
   }
 
   return ''
@@ -185,7 +190,7 @@ export function getPurchaseDecision(input: PurchaseDecisionInput): PurchaseDecis
     suggestions.push('delay-purchase')
   }
 
-  if (input.projectedBalance - input.amount < 0 || input.safeDailySpend - input.amount < 0) {
+  if ((input.projectedBalanceAfter ?? input.projectedBalance - input.amount) < 0 || input.safeDailySpend - input.amount < 0) {
     score -= 30
     suggestions.push('protect-cashflow')
   }
@@ -230,16 +235,20 @@ function nextOccurrenceOnOrAfter(item: RecurringItemLike, date: string) {
     getJalaliMonthLength(parsed.year, parsed.month),
   )
 
-  return normalizePlanningDate(`${parsed.year}/${parsed.month}/${dueDay}`)
+  const candidate = normalizePlanningDate(`${parsed.year}/${parsed.month}/${dueDay}`)
+  return candidate < date ? nextRecurringOccurrence(item, candidate) : candidate
 }
 
-function addFrequency(date: string, frequency: RecurringFrequency, dueDay?: number) {
+export function nextRecurringOccurrence(item: RecurringItemLike, date: string) {
+  const frequency = item.frequency
+  const anchor = parseJalaliInput(item.startDate)
+  const dueDay = item.dueDay ?? anchor?.day
   const parsed = parseJalaliInput(date)
   if (!parsed) return ''
 
   if (frequency === 'daily') return addDaysToKey(date, 1)
   if (frequency === 'weekly') return addDaysToKey(date, 7)
-  if (frequency === 'yearly') return normalizePlanningDate(`${parsed.year + 1}/${parsed.month}/${Math.min(parsed.day, getJalaliMonthLength(parsed.year + 1, parsed.month))}`)
+  if (frequency === 'yearly') return normalizePlanningDate(`${parsed.year + 1}/${parsed.month}/${Math.min(anchor?.day ?? parsed.day, getJalaliMonthLength(parsed.year + 1, parsed.month))}`)
   if (frequency === 'quarterly') {
     const next = addJalaliMonths(parsed, 3)
     const nextDay = Math.min(Math.max(1, Math.trunc(dueDay || parsed.day)), getJalaliMonthLength(next.year, next.month))

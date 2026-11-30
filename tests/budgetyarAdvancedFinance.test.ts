@@ -71,3 +71,19 @@ describe('budgetyar advanced finance utilities', () => {
     expect(score.level).toBe('excellent')
   })
 })
+
+it('charges interest and pays every minimum in the same calendar month', () => {
+  const result = calculateDebtPayoffPlan([
+    { id: 'a', title: 'a', remainingAmount: 100, minimumMonthlyPayment: 60 },
+    { id: 'b', title: 'b', remainingAmount: 200, minimumMonthlyPayment: 50, interestRateAnnual: 120 },
+  ], 'snowball')
+  expect(result.order.map((item) => item.monthsToPayoff)).toEqual([2, 4])
+  expect(result.totalInterest).toBe(51)
+  expect(result.totalPaid).toBe(351)
+})
+
+it('does not invent a payment or payoff date when interest consumes the budget', () => {
+  const loan = { id: 'a', title: 'a', remainingAmount: 100, minimumMonthlyPayment: 10, interestRateAnnual: 120 }
+  expect(calculateDebtPayoffPlan([loan], 'avalanche').monthsToPayoff).toBeNull()
+  expect(calculateDebtPayoffPlan([{ ...loan, minimumMonthlyPayment: 0 }], 'snowball').totalPaid).toBe(0)
+})

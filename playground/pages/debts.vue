@@ -79,7 +79,7 @@ function startEditDebt(debt: Parameters<typeof editDebt>[0]) {
       <span><small>کل بدهی</small><strong>{{ formatMoney(totalDebtRemaining) }}</strong></span>
       <span><small>حداقل ماهانه</small><strong>{{ formatMoney(totalMinimumDebtPayments) }}</strong></span>
       <span><small>پرداخت اضافه</small><strong>{{ formatMoney(totalExtraDebtPayments) }}</strong></span>
-      <span><small>آزادی تقریبی</small><strong>{{ debtFreedomDate }}</strong></span>
+      <span><small>‏تسویهٔ تقریبی پرونده‌های بدهی</small><strong>{{ debtFreedomDate }}</strong></span>
     </div>
 
     <section id="credit-settlement" class="workspace-disclosure" aria-labelledby="credit-settlement-title">
@@ -190,7 +190,7 @@ function startEditDebt(debt: Parameters<typeof editDebt>[0]) {
     <section class="weekly-category-budget glass-panel planning-inline">
       <div class="weekly-category-head">
         <strong>استراتژی پرداخت</strong>
-        <small>پیشنهاد: {{ recommendedDebtStrategy === 'avalanche' ? 'بهمن' : 'گلوله‌برفی' }}</small>
+        <small v-if="recommendedDebtStrategy">پیشنهاد: {{ recommendedDebtStrategy === 'avalanche' ? 'بهمن' : 'گلوله‌برفی' }}</small>
       </div>
       <div class="segmented compact-toggle">
         <button type="button" :class="{ active: selectedDebtStrategy === 'snowball' }" @click="selectedDebtStrategy = 'snowball'">گلوله‌برفی</button>
@@ -199,11 +199,12 @@ function startEditDebt(debt: Parameters<typeof editDebt>[0]) {
       <div class="cashflow-timeline">
         <span v-for="item in selectedDebtPayoffPlan.order" :key="item.debtId">
           <b>{{ toPersianNumber(item.order) }}. {{ item.title }}</b>
-          <em>{{ toPersianNumber(item.monthsToPayoff) }} ماه · سود {{ formatCompact(item.totalInterest) }}</em>
-          <strong>{{ formatCompact(item.totalPaid) }}</strong>
+          <em v-if="item.monthsToPayoff !== null">{{ toPersianNumber(item.monthsToPayoff) }} ماه · سود {{ formatCompact(item.totalInterest) }}</em>
+          <em v-else>‏تسویه در افق ۵۰ ساله پیش‌بینی نشد</em>
+          <strong v-if="item.monthsToPayoff !== null">{{ formatCompact(item.totalPaid) }}</strong>
         </span>
       </div>
-      <p class="empty-inline">صرفه‌جویی روش بهمن نسبت به گلوله‌برفی: {{ formatMoney(estimatedInterestSavings) }}</p>
+      <p v-if="estimatedInterestSavings !== null && selectedDebtPayoffPlan.order.length" class="empty-inline">صرفه‌جویی روش بهمن نسبت به گلوله‌برفی: {{ formatMoney(estimatedInterestSavings) }}</p>
     </section>
 
     <div v-if="activeDebts.length" class="installments-grid planning-card-grid">

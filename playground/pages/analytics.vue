@@ -154,7 +154,7 @@ onBeforeUnmount(destroyCharts)
           <b>{{ formatMoney(balanceAfterCommitments) }}</b>
         </span>
         <span>
-          <small>اعتبار و اقساط باز تا پایان ماه</small>
+          <small>‏اعتبار، اقساط و پرداخت بدهی تا پایان ماه</small>
           <b>{{ formatMoney(commitmentTotal) }}</b>
         </span>
         <span>

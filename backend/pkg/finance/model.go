@@ -15,6 +15,7 @@ type Transaction struct {
 	Date          string `json:"date"`
 	Category      string `json:"category,omitempty"`
 	Description   string `json:"description,omitempty"`
+	SourceType    string `json:"sourceType,omitempty"`
 	PaymentMethod string `json:"paymentMethod,omitempty"`
 }
 
@@ -71,7 +72,7 @@ func SummarizeTransactions(items []Transaction, from, to string) Summary {
 		summary.Count++
 		if item.Type == "income" {
 			summary.TotalIncome += item.Amount
-		} else if item.Type == "expense" {
+		} else if item.Type == "expense" && item.SourceType != "credit-payment" {
 			summary.TotalExpense += item.Amount
 		}
 	}

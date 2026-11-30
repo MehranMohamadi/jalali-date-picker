@@ -18,8 +18,7 @@ const {
   balance,
   totalDebtRemaining,
   monthlyInstallmentDue,
-  totalMinimumDebtPayments,
-  totalExtraDebtPayments,
+  monthlyDebtPayments,
   safeDailySpend,
   budgetUsage,
   incomeVolatilityPercent,
@@ -51,10 +50,9 @@ const monthlyTotals = computed(() => {
 const savingsRate = computed(() => monthlyTotals.value.income > 0
   ? Math.round((monthlyTotals.value.income - monthlyTotals.value.expense) / monthlyTotals.value.income * 100)
   : null)
-const debtPayments = computed(() => totalMinimumDebtPayments.value + totalExtraDebtPayments.value + monthlyInstallmentDue.value)
 const debtPressure = computed(() => monthlyTotals.value.income > 0
-  ? Math.round(debtPayments.value / monthlyTotals.value.income * 100)
-  : debtPayments.value > 0 ? null : 0)
+  ? Math.round(monthlyDebtPayments.value / monthlyTotals.value.income * 100)
+  : monthlyDebtPayments.value > 0 ? null : 0)
 const primaryHealthIndicators = computed(() => financialHealthScore.value.items
   .filter((item) => ['budgetDiscipline', 'cashflowSafety', 'nonEssentialSpending', 'assetGrowth'].includes(item.key))
   .map((item) => ({
@@ -126,7 +124,7 @@ const healthDetails = computed(() => [
   { label: 'نسبت درآمد به هزینه', value: totalExpense.value ? `${toPersianNumber(Math.round((totalIncome.value / totalExpense.value) * 100))}٪` : 'بدون هزینه', tone: totalIncome.value >= totalExpense.value ? 'positive' : 'danger', help: 'بیشتر از ۱۰۰٪ یعنی درآمد این ماه هزینه‌ها را پوشش می‌دهد.' },
   { label: 'مانده پس از اعتبار', value: formatMoney(balance.value), tone: balance.value >= 0 ? 'positive' : 'danger', help: 'وجه نقد فعلی پس از کنارگذاشتن بدهی اعتباری همهٔ ماه‌ها.' },
   { label: 'بدهی باقی‌مانده', value: formatMoney(totalDebtRemaining.value), tone: totalDebtRemaining.value > 0 ? 'warning' : 'positive', help: 'اصل بدهی‌های فعالی که هنوز تسویه نشده‌اند.' },
-  { label: 'تعهد ماهانه', value: formatMoney(monthlyInstallmentDue.value), tone: 'warning', help: 'مجموع اقساط سررسیدشده در ماه جاری.' },
+  { label: '‏اقساط باقی‌مانده این ماه', value: formatMoney(monthlyInstallmentDue.value), tone: 'warning', help: '‏ماندهٔ اقساطی که سررسیدشان در ماه جاری است.' },
   { label: 'سقف خرج امن روزانه', value: formatMoney(safeDailySpend.value), tone: 'positive', help: 'حد پیشنهادی خرج روزانه برای حفظ جریان نقدی.' },
   { label: 'نوسان درآمد', value: `${toPersianNumber(incomeVolatilityPercent.value)}٪`, tone: incomeVolatilityPercent.value > 35 ? 'warning' : 'positive', help: 'عدد کمتر یعنی درآمد قابل‌پیش‌بینی‌تر.' },
 ])

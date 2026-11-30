@@ -16,14 +16,14 @@ export interface DebtPayoffPlanItem {
   debtId: string
   title: string
   order: number
-  monthsToPayoff: number
+  monthsToPayoff: number | null
   totalPaid: number
   totalInterest: number
 }
 
 export interface DebtPayoffPlan {
   strategy: DebtPayoffStrategy
-  monthsToPayoff: number
+  monthsToPayoff: number | null
   totalPaid: number
   totalInterest: number
   order: DebtPayoffPlanItem[]
@@ -123,48 +123,39 @@ export function calculateDebtPayoffPlan(debts: DebtLike[], strategy: DebtPayoffS
         : (b.interestRateAnnual ?? 0) - (a.interestRateAnnual ?? 0),
     )
 
-  let rolledPayment = active.reduce((sum, debt) => sum + Math.max(0, debt.extraMonthlyPayment ?? 0), 0)
+  const budget = active.reduce((sum, debt) => sum + debt.minimumMonthlyPayment + (debt.extraMonthlyPayment ?? 0), 0)
+  const order: DebtPayoffPlanItem[] = active.map((debt, index) => ({
+    debtId: debt.id, title: debt.title, order: index + 1, monthsToPayoff: null, totalPaid: 0, totalInterest: 0,
+  }))
   let month = 0
-  let totalPaid = 0
-  let totalInterest = 0
-  const order: DebtPayoffPlanItem[] = []
-
-  for (const debt of active) {
-    let balance = debt.balance
-    let debtPaid = 0
-    let debtInterest = 0
-    let debtMonths = 0
-    const monthlyRate = Math.max(0, debt.interestRateAnnual ?? 0) / 100 / 12
-    let payment = Math.max(1, debt.minimumMonthlyPayment + rolledPayment)
-
-    while (balance > 0 && debtMonths < 600) {
-      const interest = Math.round(balance * monthlyRate)
-      const principalPayment = Math.min(balance + interest, payment)
-      balance = Math.max(0, balance + interest - principalPayment)
-      debtPaid += principalPayment
-      debtInterest += interest
-      debtMonths += 1
-      month += 1
-
-      if (payment <= interest && balance > 0) {
-        payment = interest + 1
-      }
+  while (budget > 0 && active.some((debt) => debt.balance > 0) && month < 600) {
+    month++
+    let available = budget
+    for (const [index, debt] of active.entries()) {
+      if (!debt.balance) continue
+      const interest = Math.round(debt.balance * (debt.interestRateAnnual ?? 0) / 1200)
+      debt.balance += interest
+      order[index]!.totalInterest += interest
+      const minimum = Math.min(debt.balance, debt.minimumMonthlyPayment)
+      debt.balance -= minimum
+      available -= minimum
+      order[index]!.totalPaid += minimum
     }
-
-    rolledPayment += debt.minimumMonthlyPayment
-    totalPaid += debtPaid
-    totalInterest += debtInterest
-    order.push({
-      debtId: debt.id,
-      title: debt.title,
-      order: order.length + 1,
-      monthsToPayoff: debtMonths,
-      totalPaid: debtPaid,
-      totalInterest: debtInterest,
-    })
+    for (const [index, debt] of active.entries()) {
+      const extra = Math.min(available, debt.balance)
+      debt.balance -= extra
+      available -= extra
+      const item = order[index]!
+      item.totalPaid += extra
+      if (!debt.balance && item.monthsToPayoff === null) item.monthsToPayoff = month
+    }
+    if (active.some((debt) => !Number.isSafeInteger(debt.balance))) break
   }
-
-  return { strategy, monthsToPayoff: month, totalPaid, totalInterest, order }
+  return {
+    strategy, monthsToPayoff: active.some((debt) => debt.balance > 0) ? null : month,
+    totalPaid: order.reduce((sum, item) => sum + item.totalPaid, 0),
+    totalInterest: order.reduce((sum, item) => sum + item.totalInterest, 0), order,
+  }
 }
 
 export function matchCategorizationRule(rule: RuleLike, transaction: TransactionLike) {
