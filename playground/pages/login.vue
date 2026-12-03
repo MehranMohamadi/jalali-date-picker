@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ArrowLeft, ChevronDown, Cloud, KeyRound, LogIn, LogOut, ShieldCheck, UserRound, UserRoundPlus } from 'lucide-vue-next'
+import { MIN_PASSWORD_LENGTH } from '../composables/useAuth'
 
 const router = useRouter()
 const { pushToast, askConfirm } = useBudgetyar()
@@ -175,7 +176,7 @@ async function removeAccount() {
             <form class="auth-edit-card" @submit.prevent="savePassword">
               <div class="auth-edit-head"><KeyRound :size="18" aria-hidden="true" /><h3>‏تغییر رمز عبور</h3></div>
               <label class="auth-field"><span>‏رمز فعلی</span><input v-model="oldPassword" type="password" autocomplete="current-password" required /></label>
-              <label class="auth-field"><span>‏رمز جدید</span><input v-model="newPassword" type="password" autocomplete="new-password" minlength="12" placeholder="‏دست‌کم ۱۲ نویسه" required /></label>
+              <label class="auth-field"><span>‏رمز جدید</span><input v-model="newPassword" type="password" autocomplete="new-password" :minlength="MIN_PASSWORD_LENGTH" placeholder="‏دست‌کم ۱۰ نویسه" required /></label>
               <button class="auth-outline-button" type="submit" :disabled="busy">‏تغییر رمز</button>
             </form>
           </div>
@@ -215,7 +216,7 @@ async function removeAccount() {
             </label>
             <label class="auth-field">
               <span>‏رمز عبور</span>
-              <input v-model="password" type="password" :autocomplete="tab === 'signup' ? 'new-password' : 'current-password'" :minlength="tab === 'signup' ? 12 : 1" :placeholder="tab === 'signup' ? '‏دست‌کم ۱۲ نویسه' : '‏رمز عبور'" required />
+              <input v-model="password" type="password" :autocomplete="tab === 'signup' ? 'new-password' : 'current-password'" :minlength="tab === 'signup' ? MIN_PASSWORD_LENGTH : 1" :placeholder="tab === 'signup' ? '‏دست‌کم ۱۰ نویسه' : '‏رمز عبور'" required />
             </label>
             <label v-if="tab === 'signup'" class="auth-field">
               <span>‏تکرار رمز عبور</span>

@@ -1,5 +1,7 @@
 import { requestCloudApi } from './cloudApi'
 
+export const MIN_PASSWORD_LENGTH = 10
+
 export interface AuthUser {
   id: string
   username: string
@@ -148,8 +150,8 @@ export function useAuth() {
   }
 
   async function register(username: string, password: string, fullName: string, chosenAvatar?: string): Promise<AuthResult> {
-    if (!/^[a-zA-Z0-9_.-]{3,40}$/.test(username.trim()) || [...password].length < 12 || new TextEncoder().encode(password).length > 256) {
-      return { success: false, message: '\u200Fنام کاربری ۳ تا ۴۰ نویسهٔ انگلیسی و رمز عبور دست‌کم ۱۲ نویسه لازم است.' }
+    if (!/^[a-zA-Z0-9_.-]{3,40}$/.test(username.trim()) || [...password].length < MIN_PASSWORD_LENGTH || new TextEncoder().encode(password).length > 256) {
+      return { success: false, message: '\u200Fنام کاربری ۳ تا ۴۰ نویسهٔ انگلیسی و رمز عبور دست‌کم ۱۰ نویسه لازم است.' }
     }
     isAuthWorking.value = true
     try {
@@ -186,8 +188,8 @@ export function useAuth() {
   }
 
   async function changePassword(oldPassword: string, newPassword: string): Promise<AuthResult> {
-    if (!oldPassword || [...newPassword].length < 12 || new TextEncoder().encode(newPassword).length > 256 || oldPassword === newPassword) {
-      return { success: false, message: '\u200Fرمز جدید باید متفاوت و دست‌کم ۱۲ نویسه باشد.' }
+    if (!oldPassword || [...newPassword].length < MIN_PASSWORD_LENGTH || new TextEncoder().encode(newPassword).length > 256 || oldPassword === newPassword) {
+      return { success: false, message: '\u200Fرمز جدید باید متفاوت و دست‌کم ۱۰ نویسه باشد.' }
     }
     try {
       const { response, result } = await requestAccount({ action: 'password', oldPassword, password: newPassword })

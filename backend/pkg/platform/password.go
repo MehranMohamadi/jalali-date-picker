@@ -18,7 +18,7 @@ const (
 )
 
 func ValidPassword(value string) bool {
-	return utf8.RuneCountInString(value) >= 12 && len([]byte(value)) <= 256
+	return utf8.RuneCountInString(value) >= 10 && len([]byte(value)) <= 256
 }
 
 func hashPassword(value string) (string, error) {
